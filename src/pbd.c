@@ -14,8 +14,8 @@ void solve_distance_constraint(const distance_constraint* c, pbd_particle* parti
 
     if ((p0->inv_mass + p1->inv_mass) > PBD_EPSILON)
     {
-        vec2 delta = vec2_sub(p0->position, p1->position);
-        float delta_length = vec2_length(delta);
+        pbd_vec2 delta = pbd_vec2_sub(p0->position, p1->position);
+        float delta_length = pbd_vec2_length(delta);
 
         float diff = 0.f;
         if (delta_length > c->max_distance)
@@ -29,10 +29,10 @@ void solve_distance_constraint(const distance_constraint* c, pbd_particle* parti
         {
             diff /= (p0->inv_mass + p1->inv_mass);
 
-            delta = vec2_scale(delta, 1.f / delta_length);
+            delta = pbd_vec2_scale(delta, 1.f / delta_length);
 
-            p0->position = vec2_add(p0->position, vec2_scale(delta, -diff * p0->inv_mass * c->stiffness));
-            p1->position = vec2_add(p1->position, vec2_scale(delta, diff * p1->inv_mass * c->stiffness));
+            p0->position = pbd_vec2_add(p0->position, pbd_vec2_scale(delta, -diff * p0->inv_mass * c->stiffness));
+            p1->position = pbd_vec2_add(p1->position, pbd_vec2_scale(delta, diff * p1->inv_mass * c->stiffness));
         }
     }
 }
@@ -52,15 +52,15 @@ void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, 
 
     if (c->signed_angle)
     {
-        vec2 v0 = vec2_sub(p0->position, p1->position);
-        vec2 v2 = vec2_sub(p2->position, p1->position);
+        pbd_vec2 v0 = pbd_vec2_sub(p0->position, p1->position);
+        pbd_vec2 v2 = pbd_vec2_sub(p2->position, p1->position);
 
-        float len0 = vec2_normalize(&v0);
-        float len2 = vec2_normalize(&v2);
+        float len0 = pbd_vec2_normalize(&v0);
+        float len2 = pbd_vec2_normalize(&v2);
         if (len0 < PBD_EPSILON || len2 < PBD_EPSILON)
             return;
 
-        float angle = atan2f(vec2_cross(v0, v2), vec2_dot(v0, v2));
+        float angle = atan2f(pbd_vec2_cross(v0, v2), pbd_vec2_dot(v0, v2));
         float target_angle = float_clamp(angle, c->min_angle, c->max_angle);
         float delta_angle = target_angle - angle;
         if (fabsf(delta_angle) < PBD_EPSILON) 
@@ -70,27 +70,27 @@ void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, 
 
         // rotating v0 by +a DECREASES the angle from v0 to v2, and rotating v2 by +b increases
         // it, so v0 must be rotated in the opposite direction for the split to add up.
-        vec2 v0r = vec2_rotate(v0, vec2_direction(-delta_angle * (p0->inv_mass / weight_sum)));
-        vec2 v2r = vec2_rotate(v2, vec2_direction( delta_angle * (p2->inv_mass / weight_sum)));
+        pbd_vec2 v0r = pbd_vec2_rotate(v0, pbd_vec2_direction(-delta_angle * (p0->inv_mass / weight_sum)));
+        pbd_vec2 v2r = pbd_vec2_rotate(v2, pbd_vec2_direction( delta_angle * (p2->inv_mass / weight_sum)));
 
-        p0->position = vec2_add(p1->position, vec2_scale(v0r, len0));
-        p2->position = vec2_add(p1->position, vec2_scale(v2r, len2));
+        p0->position = pbd_vec2_add(p1->position, pbd_vec2_scale(v0r, len0));
+        p2->position = pbd_vec2_add(p1->position, pbd_vec2_scale(v2r, len2));
     }
     else    // unsigned angle constraint = dot
     {
-        vec2 ref = vec2_sub(p1->position, p0->position);
-        float len_ref = vec2_normalize(&ref);
+        pbd_vec2 ref = pbd_vec2_sub(p1->position, p0->position);
+        float len_ref = pbd_vec2_normalize(&ref);
         if (len_ref < PBD_EPSILON)
             return;
 
-        vec2 cur = vec2_sub(p2->position, p1->position);
-        float len_cur = vec2_normalize(&cur);
+        pbd_vec2 cur = pbd_vec2_sub(p2->position, p1->position);
+        float len_cur = pbd_vec2_normalize(&cur);
         if (len_cur < PBD_EPSILON)
             return;
 
-        float cos_theta = float_clamp(vec2_dot(ref, cur), -1.f, 1.f);
+        float cos_theta = float_clamp(pbd_vec2_dot(ref, cur), -1.f, 1.f);
         float angle = acosf(cos_theta);
-        float sign  = (vec2_cross(ref, cur) < 0.f) ? -1.f : 1.f;
+        float sign  = (pbd_vec2_cross(ref, cur) < 0.f) ? -1.f : 1.f;
 
         // note: c->min_angle is intentionally not enforced in the unsigned variant.
         if (angle <= c->max_angle)
@@ -101,11 +101,11 @@ void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, 
         // otherwise stiffness < 1 would snap past the max and the joint would stay over-bent.
         float target_angle = sign * float_lerp(angle, c->max_angle, c->stiffness);
 
-        vec2 to_p2 = vec2_rotate(ref, vec2_direction(target_angle * (p2->inv_mass / weight_sum)));
-        vec2 to_p0 = vec2_rotate(ref, vec2_direction(-target_angle * (p0->inv_mass / weight_sum)));
+        pbd_vec2 to_p2 = pbd_vec2_rotate(ref, pbd_vec2_direction(target_angle * (p2->inv_mass / weight_sum)));
+        pbd_vec2 to_p0 = pbd_vec2_rotate(ref, pbd_vec2_direction(-target_angle * (p0->inv_mass / weight_sum)));
 
-        p2->position  = vec2_add(p1->position, vec2_scale(to_p2, len_cur));
-        p0->position  = vec2_sub(p1->position, vec2_scale(to_p0, len_ref));
+        p2->position  = pbd_vec2_add(p1->position, pbd_vec2_scale(to_p2, len_cur));
+        p0->position  = pbd_vec2_sub(p1->position, pbd_vec2_scale(to_p0, len_ref));
     }
 }
 
@@ -119,9 +119,9 @@ void solve_ik_constraint(const ik_constraint* c, pbd_particle* particles, uint32
     pbd_particle* p1 = &particles[c->p1];
     pbd_particle* p2 = &particles[c->p2];
 
-    vec2 p = vec2_sub(p2->position, p0->position);
+    pbd_vec2 p = pbd_vec2_sub(p2->position, p0->position);
 
-    float h = vec2_dot(p, p);
+    float h = pbd_vec2_dot(p, p);
     float sq_r0 = float_square(c->radius0);
     float w = h + sq_r0 - float_square(c->radius1);
     float s = 4.f * sq_r0 * h - w*w;
@@ -132,9 +132,9 @@ void solve_ik_constraint(const ik_constraint* c, pbd_particle* particles, uint32
     // h must be > 0: with p0 == p2 and equal radii s is exactly 0, and .5f / h would be NaN.
     if (h > PBD_EPSILON && s >= 0.f)
     {
-        p1->position = vec2_add(vec2_scale(p, w), vec2_scale(vec2_skew(p), float_sign(c->direction) * sqrtf(s)));
-        p1->position = vec2_scale(p1->position, .5f / h);
-        p1->position = vec2_add(p0->position, p1->position);
+        p1->position = pbd_vec2_add(pbd_vec2_scale(p, w), pbd_vec2_scale(pbd_vec2_skew(p), float_sign(c->direction) * sqrtf(s)));
+        p1->position = pbd_vec2_scale(p1->position, .5f / h);
+        p1->position = pbd_vec2_add(p0->position, p1->position);
     }
 }
 
@@ -151,16 +151,16 @@ void solve_elbow_constraint(const elbow_constraint* c, pbd_particle* particles, 
     if (weight_sum < PBD_EPSILON)
         return;
 
-    vec2 a = vec2_sub(p0->position, p1->position);
-    vec2 b = vec2_sub(p2->position, p1->position);
+    pbd_vec2 a = pbd_vec2_sub(p0->position, p1->position);
+    pbd_vec2 b = pbd_vec2_sub(p2->position, p1->position);
 
-    float la = vec2_normalize(&a);
-    float lb = vec2_normalize(&b);
+    float la = pbd_vec2_normalize(&a);
+    float lb = pbd_vec2_normalize(&b);
     if (la < PBD_EPSILON || lb < PBD_EPSILON)
         return;
 
-    float dot = float_clamp(vec2_dot(a, b), -1.f, 1.f);
-    float cross = vec2_cross(a, b);
+    float dot = float_clamp(pbd_vec2_dot(a, b), -1.f, 1.f);
+    float cross = pbd_vec2_cross(a, b);
 
     float corr = 0.f;
 
@@ -192,9 +192,9 @@ void solve_elbow_constraint(const elbow_constraint* c, pbd_particle* particles, 
     float a0 = -corr * (p0->inv_mass / weight_sum);
     float a2 =  corr * (p2->inv_mass / weight_sum);
 
-    vec2 to_p0 = vec2_rotate(a, vec2_direction(a0));
-    vec2 to_p2 = vec2_rotate(b, vec2_direction(a2));
+    pbd_vec2 to_p0 = pbd_vec2_rotate(a, pbd_vec2_direction(a0));
+    pbd_vec2 to_p2 = pbd_vec2_rotate(b, pbd_vec2_direction(a2));
 
-    p0->position = vec2_add(p1->position, vec2_scale(to_p0, la));
-    p2->position = vec2_add(p1->position, vec2_scale(to_p2, lb));
+    p0->position = pbd_vec2_add(p1->position, pbd_vec2_scale(to_p0, la));
+    p2->position = pbd_vec2_add(p1->position, pbd_vec2_scale(to_p2, lb));
 }
