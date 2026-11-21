@@ -250,6 +250,10 @@ static bool rig_id_used(const pbd_rig* rig, uint32_t id)
     for (uint32_t i = 0; i < h->counts[PBD_RIG_ATTACHMENTS]; ++i)
         if (atts[i].id == id)
             return true;
+    const pbd_motor_constraint* motors = rig_array_const(rig, PBD_RIG_MOTOR);
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_MOTOR]; ++i)
+        if (motors[i].id == id)
+            return true;
     return false;
 }
 
@@ -545,6 +549,68 @@ uint32_t pbd_rig_add_attachment(pbd_rig* rig, uint32_t id, uint32_t a, uint32_t 
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
+uint32_t pbd_rig_add_motor(pbd_rig* rig, uint32_t id, uint32_t p0, uint32_t p1, uint32_t p2, float speed)
+{
+    pbd_rig_header* h = rig_header(rig);
+    if (!rig_ok(rig))
+        return PBD_INVALID;
+    uint32_t ordinal = h->counts[PBD_RIG_MOTOR];
+    if (id != 0 && rig_id_used(rig, id))
+    {
+        rig_fail(rig, PBD_ERROR_DUPLICATE_ID, PBD_KIND_MOTOR, ordinal);
+        return PBD_INVALID;
+    }
+    if (p0 >= h->counts[PBD_RIG_PARTICLES] || p1 >= h->counts[PBD_RIG_PARTICLES] || p2 >= h->counts[PBD_RIG_PARTICLES])
+    {
+        rig_fail(rig, PBD_ERROR_INDEX, PBD_KIND_MOTOR, ordinal);
+        return PBD_INVALID;
+    }
+    if (speed < 0.f)
+    {
+        rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_MOTOR, ordinal);
+        return PBD_INVALID;
+    }
+    if (ordinal >= h->capacities[PBD_RIG_MOTOR])
+    {
+        rig_fail(rig, PBD_ERROR_CAPACITY, PBD_KIND_MOTOR, ordinal);
+        return PBD_INVALID;
+    }
+    h->counts[PBD_RIG_MOTOR] = ordinal + 1;
+    pbd_motor_constraint* cs = rig_array(rig, PBD_RIG_MOTOR);
+    cs[ordinal] = (pbd_motor_constraint){.id = id, .p0 = p0, .p1 = p1, .p2 = p2, .speed = speed};
+    layout_rig(h);
+    return ordinal;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+uint32_t pbd_rig_add_slider(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2, float min, float max)
+{
+    pbd_rig_header* h = rig_header(rig);
+    if (!rig_ok(rig))
+        return PBD_INVALID;
+    uint32_t ordinal = h->counts[PBD_RIG_SLIDER];
+    if (p0 >= h->counts[PBD_RIG_PARTICLES] || p1 >= h->counts[PBD_RIG_PARTICLES] || p2 >= h->counts[PBD_RIG_PARTICLES])
+    {
+        rig_fail(rig, PBD_ERROR_INDEX, PBD_KIND_SLIDER, ordinal);
+        return PBD_INVALID;
+    }
+    if (min > max)
+    {
+        rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_SLIDER, ordinal);
+        return PBD_INVALID;
+    }
+    if (ordinal >= h->capacities[PBD_RIG_SLIDER])
+    {
+        rig_fail(rig, PBD_ERROR_CAPACITY, PBD_KIND_SLIDER, ordinal);
+        return PBD_INVALID;
+    }
+    h->counts[PBD_RIG_SLIDER] = ordinal + 1;
+    pbd_slider_constraint* cs = rig_array(rig, PBD_RIG_SLIDER);
+    cs[ordinal] = (pbd_slider_constraint){.p0 = p0, .p1 = p1, .p2 = p2, .min = min, .max = max};
+    return ordinal;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
 pbd_error pbd_rig_error(const pbd_rig* rig)
 {
     const pbd_rig_header* h = rig_header_const(rig);
@@ -581,6 +647,10 @@ uint32_t pbd_rig_find(const pbd_rig* rig, uint32_t id)
     const pbd_attachment* atts = rig_array_const(rig, PBD_RIG_ATTACHMENTS);
     for (uint32_t i = 0; i < h->counts[PBD_RIG_ATTACHMENTS]; ++i)
         if (atts[i].id == id)
+            return i;
+    const pbd_motor_constraint* motors = rig_array_const(rig, PBD_RIG_MOTOR);
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_MOTOR]; ++i)
+        if (motors[i].id == id)
             return i;
     return PBD_INVALID;
 }
@@ -822,6 +892,58 @@ static void solve_elbow(const pbd_elbow_constraint* c, float stiffness, pbd_part
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
+static void solve_motor(const pbd_motor_constraint* c, float angle, pbd_particle* particles)
+{
+    pbd_particle* p0 = &particles[c->p0];
+    pbd_particle* p1 = &particles[c->p1];
+    pbd_particle* p2 = &particles[c->p2];
+
+    float weight_sum = p0->inv_mass + p2->inv_mass;
+    if (weight_sum < PBD_EPSILON)
+        return;
+
+    pbd_vec2 v0 = vec2_sub(p0->position, p1->position);
+    pbd_vec2 v2 = vec2_sub(p2->position, p1->position);
+    float len0 = vec2_length(v0);
+    float len2 = vec2_length(v2);
+    if (len0 < PBD_EPSILON || len2 < PBD_EPSILON)
+        return;
+    v0 = vec2_scale(v0, 1.f / len0);
+    v2 = vec2_scale(v2, 1.f / len2);
+
+    float delta = angle - atan2f(vec2_cross(v0, v2), vec2_dot(v0, v2));
+    if (delta > PBD_PI)
+        delta -= 2.f * PBD_PI;
+    else if (delta < -PBD_PI)
+        delta += 2.f * PBD_PI;
+    if (fabsf(delta) < PBD_EPSILON)
+        return;
+
+    pbd_vec2 v0r = vec2_rotate(v0, vec2_direction(-delta * (p0->inv_mass / weight_sum)));
+    pbd_vec2 v2r = vec2_rotate(v2, vec2_direction(delta * (p2->inv_mass / weight_sum)));
+
+    p0->position = vec2_add(p1->position, vec2_scale(v0r, len0));
+    p2->position = vec2_add(p1->position, vec2_scale(v2r, len2));
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+static void solve_slider(const pbd_slider_constraint* c, pbd_particle* particles)
+{
+    pbd_particle* p2 = &particles[c->p2];
+    if (p2->inv_mass < PBD_EPSILON)
+        return;
+
+    pbd_vec2 a = particles[c->p0].position;
+    pbd_vec2 ab = vec2_sub(particles[c->p1].position, a);
+    float sq_len = vec2_sq_length(ab);
+    if (sq_len < PBD_EPSILON)
+        return;
+
+    float t = float_clamp(vec2_dot(vec2_sub(p2->position, a), ab) / sq_len, c->min, c->max);
+    p2->position = vec2_add(a, vec2_scale(ab, t));
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
 static pbd_frame frame_of(const pbd_rig_header* h, const pbd_particle* parts)
 {
     pbd_vec2 pos = parts[h->root_particle].position;
@@ -885,6 +1007,17 @@ pbd_instance* pbd_instance_init(const pbd_rig* rig, pbd_transform transform, voi
 
     pbd_frame* prev_root = inst_array(buffer, h, PBD_INST_PREV_ROOT);
     *prev_root = frame_of(h, parts);
+
+    const pbd_motor_constraint* motors = rig_array_const(rig, PBD_RIG_MOTOR);
+    float* mtgt = inst_array(buffer, h, PBD_INST_MOTOR_TARGET);
+    float* mcur = inst_array(buffer, h, PBD_INST_MOTOR_CURRENT);
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_MOTOR]; ++i)
+    {
+        pbd_vec2 v0 = vec2_sub(rparts[motors[i].p0].rest_position, rparts[motors[i].p1].rest_position);
+        pbd_vec2 v2 = vec2_sub(rparts[motors[i].p2].rest_position, rparts[motors[i].p1].rest_position);
+        mtgt[i] = atan2f(vec2_cross(v0, v2), vec2_dot(v0, v2));
+        mcur[i] = mtgt[i];
+    }
     return buffer;
 }
 
@@ -940,6 +1073,14 @@ void pbd_instance_set_stiffness(const pbd_rig* rig, pbd_instance* instance, uint
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
+void pbd_instance_set_motor(const pbd_rig* rig, pbd_instance* instance, uint32_t motor, float target_angle)
+{
+    const pbd_rig_header* h = rig_header_const(rig);
+    assert(motor < h->counts[PBD_RIG_MOTOR]);
+    ((float*)inst_array(instance, h, PBD_INST_MOTOR_TARGET))[motor] = target_angle;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
 void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pbd_iterate_fn iterate, void* user)
 {
     const pbd_rig_header* h = rig_header_const(rig);
@@ -957,6 +1098,8 @@ void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pb
     pbd_vec2* tgt = inst_array(instance, h, PBD_INST_POSE_TARGET);
     pbd_vec2* ptgt = inst_array(instance, h, PBD_INST_POSE_PREV);
     const float* stiff = inst_array_const(instance, h, PBD_INST_POSE_STIFF);
+    float* mcur = inst_array(instance, h, PBD_INST_MOTOR_CURRENT);
+    const float* mtgt = inst_array_const(instance, h, PBD_INST_MOTOR_TARGET);
 
     float max_disp = 0.f;
     for (uint32_t i = 0; i < n; ++i)
@@ -971,15 +1114,20 @@ void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pb
     uint32_t substeps = 1;
     if (h->substep_distance > 0.f && max_disp > h->substep_distance)
         substeps = (uint32_t)ceilf(max_disp / h->substep_distance);
+    float dt_sub = dt / (float)substeps;
 
     const pbd_distance_constraint* dists = rig_array_const(rig, PBD_RIG_DISTANCE);
     const pbd_angle_constraint* angles = rig_array_const(rig, PBD_RIG_ANGLE);
     const pbd_elbow_constraint* elbows = rig_array_const(rig, PBD_RIG_ELBOW);
     const pbd_ik_constraint* iks = rig_array_const(rig, PBD_RIG_IK);
+    const pbd_motor_constraint* motors = rig_array_const(rig, PBD_RIG_MOTOR);
+    const pbd_slider_constraint* sliders = rig_array_const(rig, PBD_RIG_SLIDER);
     uint32_t nd = h->counts[PBD_RIG_DISTANCE];
     uint32_t na = h->counts[PBD_RIG_ANGLE];
     uint32_t ne = h->counts[PBD_RIG_ELBOW];
     uint32_t ni = h->counts[PBD_RIG_IK];
+    uint32_t nm = h->counts[PBD_RIG_MOTOR];
+    uint32_t ns = h->counts[PBD_RIG_SLIDER];
 
     for (uint32_t s = 1; s <= substeps; ++s)
     {
@@ -987,6 +1135,9 @@ void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pb
         for (uint32_t i = 0; i < n; ++i)
             if (parts[i].inv_mass == 0.f)
                 parts[i].position = vec2_lerp(prev[i], driver[i], factor);
+
+        for (uint32_t i = 0; i < nm; ++i)
+            mcur[i] += float_clamp(mtgt[i] - mcur[i], -motors[i].speed * dt_sub, motors[i].speed * dt_sub);
 
         pbd_vec2 root_pos = parts[h->root_particle].position;
         pbd_vec2 fwd = vec2_sub(parts[h->root_forward].position, root_pos);
@@ -1016,8 +1167,12 @@ void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pb
                 pbd_vec2 world = {root_pos.x + local.x * ca - local.y * sa, root_pos.y + local.x * sa + local.y * ca};
                 pp->position = vec2_lerp(pp->position, world, k);
             }
+            for (uint32_t i = 0; i < nm; ++i)
+                solve_motor(&motors[i], mcur[i], parts);
             for (uint32_t i = 0; i < nd; ++i)
                 solve_distance(&dists[i], convert_stiffness(dists[i].stiffness, exponent), parts);
+            for (uint32_t i = 0; i < ns; ++i)
+                solve_slider(&sliders[i], parts);
             for (uint32_t i = 0; i < na; ++i)
                 solve_angle(&angles[i], convert_stiffness(angles[i].stiffness, exponent), parts);
             for (uint32_t i = 0; i < ne; ++i)

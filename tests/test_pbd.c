@@ -467,6 +467,268 @@ TEST rig_reset_pose_restores_rest_target(void)
 }
 
 //-----------------------------------------------------------------------------
+// mechanisms
+
+TEST rig_motor_advances_at_speed(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);     // pivot
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 0.f, 0.f);    // reference
+    pbd_rig_add_particle(rig, 0, vset(40.f, 0.f), 1.f, 0.f);    // knee
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    ASSERT(pbd_rig_add_motor(rig, pbd_id("m"), 1, 0, 2, 1.5f) == 0);
+    ASSERT(pbd_rig_error(rig).code == PBD_OK);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_motor(rig, inst, 0, 1.5f);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    float angle = particles_angle(&parts[1], &parts[0], &parts[2]);
+    ASSERTm("advanced at most speed * dt", fabsf(angle - 1.5f / 60.f) < 1e-4f);
+    ASSERTm("rotation preserves the radius", fabsf(vdist(parts[0].position, parts[2].position) - 40.f) < 1e-4f);
+    PASS();
+}
+
+TEST rig_motor_reaches_target_without_overshoot(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_motor(rig, pbd_id("m"), 1, 0, 2, 1.5f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_motor(rig, inst, 0, 1.5f);
+    for (int i = 0; i < 60; ++i)
+        pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    ASSERTm("reached the target in 1 s at 1.5 rad/s", fabsf(particles_angle(&parts[1], &parts[0], &parts[2]) - 1.5f) < 1e-4f);
+
+    for (int i = 0; i < 60; ++i)
+        pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("holds the target without overshooting", fabsf(particles_angle(&parts[1], &parts[0], &parts[2]) - 1.5f) < 1e-4f);
+    PASS();
+}
+
+TEST rig_motor_speed_independent_of_iterations(void)
+{
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 1);
+    pbd_rig_set_solver(rig2, 2, 0.f);
+    pbd_rig_add_motor(rig2, 0, 1, 0, 2, 1.5f);
+
+    pbd_rig* rig8 = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig8, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig8, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig8, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig8, 0, 1);
+    pbd_rig_set_solver(rig8, 8, 0.f);
+    pbd_rig_add_motor(rig8, 0, 1, 0, 2, 1.5f);
+
+    pbd_instance* inst2 = new_instance(rig2);
+    pbd_instance* inst8 = new_instance(rig8);
+    pbd_instance_set_motor(rig2, inst2, 0, 1.5f);
+    pbd_instance_set_motor(rig8, inst8, 0, 1.5f);
+    for (int i = 0; i < 20; ++i)
+    {
+        pbd_instance_solve(rig2, inst2, 1.f / 60.f, NULL, NULL);
+        pbd_instance_solve(rig8, inst8, 1.f / 60.f, NULL, NULL);
+    }
+
+    pbd_particle* p2 = pbd_instance_particles(rig2, inst2);
+    pbd_particle* p8 = pbd_instance_particles(rig8, inst8);
+    float a2 = particles_angle(&p2[1], &p2[0], &p2[2]);
+    float a8 = particles_angle(&p8[1], &p8[0], &p8[2]);
+    ASSERTm("same angle with 2 and 8 iterations", fabsf(a2 - a8) < 1e-6f);
+    ASSERTm("advanced speed * time = 0.5 rad", fabsf(a2 - 0.5f) < 1e-4f);
+    PASS();
+}
+
+TEST rig_slider_projects_and_clamps(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .slider = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(100.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(30.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    ASSERT(pbd_rig_add_slider(rig, 0, 1, 2, 0.f, 0.6f) == 0);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    parts[2].position = vset(50.f, 7.f);    // t = 0.5, 7 units off the line
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("projected onto the line", vsimilar(parts[2].position, vset(50.f, 0.f), 1e-5f));
+
+    parts[2].position = vset(80.f, 3.f);    // t = 0.8 > max
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("clamped to max", vsimilar(parts[2].position, vset(60.f, 0.f), 1e-5f));
+
+    parts[2].position = vset(-10.f, 3.f);   // t = -0.1 < min
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("clamped to min", vsimilar(parts[2].position, vset(0.f, 0.f), 1e-5f));
+    PASS();
+}
+
+TEST swing_door_limited_and_self_closing(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .distance = 1, .angle = 1, .pose = 1});
+    pbd_rig_add_particle(rig, pbd_id("hinge"), vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, pbd_id("tip"), vset(80.f, 0.f), 1.f, 3.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 2, 0.f);
+    pbd_rig_add_distance(rig, 0, 2, 80.f, 80.f, 1.f);
+    pbd_rig_add_angle(rig, 1, 0, 2, 0.f, 1.745f, 1.f, true);    // opens one way, up to 100 degrees
+    pbd_rig_add_pose(rig, 2, 0.1f);
+    ASSERT(pbd_rig_error(rig).code == PBD_OK);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    parts[2].position = vset(80.f * cosf(2.0944f), 80.f * sinf(2.0944f));    // 120 degrees: past the limit
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("never exceeds the max opening", particles_angle(&parts[1], &parts[0], &parts[2]) < 1.745f + 1e-4f);
+    ASSERTm("panel length holds", fabsf(vdist(parts[0].position, parts[2].position) - 80.f) < 1e-3f);
+
+    for (int i = 0; i < 300; ++i)    // released: the pose spring closes the door
+        pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("closed back to rest", fabsf(particles_angle(&parts[1], &parts[0], &parts[2])) < 0.01f);
+    ASSERTm("panel length still holds", fabsf(vdist(parts[0].position, parts[2].position) - 80.f) < 1e-3f);
+    PASS();
+}
+
+TEST sliding_door_stays_on_rail(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .slider = 1, .pose = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(100.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, pbd_id("panel"), vset(0.f, 0.f), 1.f, 3.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 2, 0.f);
+    pbd_rig_add_slider(rig, 0, 1, 2, 0.f, 0.6f);
+    pbd_rig_add_pose(rig, 2, 0.05f);
+    ASSERT(pbd_rig_error(rig).code == PBD_OK);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_instance_set_target(rig, inst, 2, vset(60.f, 0.f));    // the game opens it through the pose target
+    for (int i = 0; i < 200; ++i)
+        pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("opened along the rail", parts[2].position.x > 50.f && parts[2].position.x <= 60.f + 1e-3f);
+    ASSERTm("stays on the rail line", fabsf(parts[2].position.y) < 1e-5f);
+
+    parts[2].position = vset(90.f, 3.f);    // shoved past the rail end
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("clamped to the rail end", vsimilar(parts[2].position, vset(60.f, 0.f), 1e-5f));
+    PASS();
+}
+
+TEST rig_motor_errors(void)
+{
+    // endpoint out of range
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .motor = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    ASSERT(pbd_rig_add_motor(rig, 0, 0, 1, 5, 1.f) == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("index error", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_MOTOR && e.ordinal == 0);
+
+    // negative speed
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 1);
+    ASSERT(pbd_rig_add_motor(rig2, 0, 1, 0, 2, -1.f) == PBD_INVALID);
+    e = pbd_rig_error(rig2);
+    ASSERTm("negative speed", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_MOTOR && e.ordinal == 0);
+
+    // id already used by a particle (one id space across kinds)
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig3, pbd_id("m"), vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig3, 0, 1);
+    ASSERT(pbd_rig_add_motor(rig3, pbd_id("m"), 1, 0, 2, 1.f) == PBD_INVALID);
+    e = pbd_rig_error(rig3);
+    ASSERTm("cross-kind duplicate id", e.code == PBD_ERROR_DUPLICATE_ID && e.kind == PBD_KIND_MOTOR && e.ordinal == 0);
+
+    // capacity
+    pbd_rig* rig4 = build_rig((pbd_rig_capacity){.particles = 3, .motor = 1});
+    pbd_rig_add_particle(rig4, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig4, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig4, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig4, 0, 1);
+    ASSERT(pbd_rig_add_motor(rig4, 0, 1, 0, 2, 1.f) == 0);
+    ASSERT(pbd_rig_add_motor(rig4, 0, 1, 0, 2, 1.f) == PBD_INVALID);
+    e = pbd_rig_error(rig4);
+    ASSERTm("capacity error", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_MOTOR && e.ordinal == 1);
+    PASS();
+}
+
+TEST rig_slider_errors(void)
+{
+    // endpoint out of range
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .slider = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(100.f, 0.f), 0.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    ASSERT(pbd_rig_add_slider(rig, 0, 1, 5, 0.f, 1.f) == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("index error", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_SLIDER && e.ordinal == 0);
+
+    // min > max
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 3, .slider = 1});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(100.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(30.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 1);
+    ASSERT(pbd_rig_add_slider(rig2, 0, 1, 2, 1.f, 0.f) == PBD_INVALID);
+    e = pbd_rig_error(rig2);
+    ASSERTm("min > max", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_SLIDER && e.ordinal == 0);
+
+    // capacity
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.particles = 3, .slider = 1});
+    pbd_rig_add_particle(rig3, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(100.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(30.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig3, 0, 1);
+    ASSERT(pbd_rig_add_slider(rig3, 0, 1, 2, 0.f, 1.f) == 0);
+    ASSERT(pbd_rig_add_slider(rig3, 0, 1, 2, 0.f, 1.f) == PBD_INVALID);
+    e = pbd_rig_error(rig3);
+    ASSERTm("capacity error", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_SLIDER && e.ordinal == 1);
+    PASS();
+}
+
+TEST rig_find_resolves_motors(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .motor = 2});
+    pbd_rig_add_particle(rig, pbd_id("pivot"), vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(40.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    ASSERT(pbd_rig_add_motor(rig, pbd_id("m1"), 1, 0, 2, 1.f) == 0);
+    ASSERT(pbd_rig_add_motor(rig, pbd_id("m2"), 1, 0, 2, 2.f) == 1);
+
+    ASSERT(pbd_rig_find(rig, pbd_id("m1")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("m2")) == 1);
+    ASSERT(pbd_rig_find(rig, pbd_id("pivot")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("nope")) == PBD_INVALID);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
 // builder errors
 
 TEST rig_error_capacity(void)
@@ -943,6 +1205,15 @@ SUITE(pbd_suite)
     RUN_TEST(rig_pose_zero_stiffness_holds);
     RUN_TEST(rig_pose_target_round_trips_through_root_frame);
     RUN_TEST(rig_reset_pose_restores_rest_target);
+    RUN_TEST(rig_motor_advances_at_speed);
+    RUN_TEST(rig_motor_reaches_target_without_overshoot);
+    RUN_TEST(rig_motor_speed_independent_of_iterations);
+    RUN_TEST(rig_slider_projects_and_clamps);
+    RUN_TEST(swing_door_limited_and_self_closing);
+    RUN_TEST(sliding_door_stays_on_rail);
+    RUN_TEST(rig_motor_errors);
+    RUN_TEST(rig_slider_errors);
+    RUN_TEST(rig_find_resolves_motors);
     RUN_TEST(rig_error_capacity);
     RUN_TEST(rig_error_duplicate_id);
     RUN_TEST(rig_error_index);

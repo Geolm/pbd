@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
-#define PBD_VERSION "0.2.0"
+#define PBD_VERSION "0.3.0"
 
 // sentinel returned by the builder and lookup functions on failure / miss
 #define PBD_INVALID (UINT32_MAX)
@@ -52,6 +52,8 @@ uint32_t pbd_rig_add_elbow(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2, 
 uint32_t pbd_rig_add_ik(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2, float radius0, float radius1, float direction);
 uint32_t pbd_rig_add_pose(pbd_rig* rig, uint32_t particle, float stiffness);                        // target = rest position
 uint32_t pbd_rig_add_attachment(pbd_rig* rig, uint32_t id, uint32_t a, uint32_t b, float t, float offset);   // lerp(a, b, t) + normal(a->b) * offset
+uint32_t pbd_rig_add_motor(pbd_rig* rig, uint32_t id, uint32_t p0, uint32_t p1, uint32_t p2, float speed);   // rotates p2 around p1, at most speed rad/s
+uint32_t pbd_rig_add_slider(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2, float min, float max);      // keeps p2 on the p0->p1 line at t in [min, max]
 pbd_error pbd_rig_error(const pbd_rig* rig);    // {code, kind, ordinal} of the first failed call, code PBD_OK if none
 
 //-----------------------------------------------------------------------------
@@ -77,6 +79,7 @@ pbd_frame pbd_instance_root(const pbd_rig* rig, const pbd_instance* instance);
 
 // pose constraint state, addressed by particle index (the particle must have a pose constraint)
 void     pbd_instance_reset_pose(const pbd_rig* rig, pbd_instance* instance);
+void     pbd_instance_set_motor(const pbd_rig* rig, pbd_instance* instance, uint32_t motor, float target_angle);
 void     pbd_instance_set_target(const pbd_rig* rig, pbd_instance* instance, uint32_t particle, pbd_vec2 world_position);
 void     pbd_instance_set_stiffness(const pbd_rig* rig, pbd_instance* instance, uint32_t particle, float stiffness);
 
