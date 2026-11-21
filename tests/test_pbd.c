@@ -1,0 +1,966 @@
+#include "greatest.h"
+#include "pbd.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static pbd_vec2 vset(float x, float y) { return (pbd_vec2){x, y}; }
+static float vdist(pbd_vec2 a, pbd_vec2 b) { return hypotf(b.x - a.x, b.y - a.y); }
+static bool vsimilar(pbd_vec2 a, pbd_vec2 b, float eps) { return fabsf(a.x - b.x) < eps && fabsf(a.y - b.y) < eps; }
+
+static float particles_angle(const pbd_particle* p0, const pbd_particle* pivot, const pbd_particle* p2)
+{
+    pbd_vec2 v0 = {p0->position.x - pivot->position.x, p0->position.y - pivot->position.y};
+    pbd_vec2 v2 = {p2->position.x - pivot->position.x, p2->position.y - pivot->position.y};
+    return atan2f(v0.x * v2.y - v0.y * v2.x, v0.x * v2.x + v0.y * v2.y);
+}
+
+// unsigned turn angle at p1 between p0-p1 and p1-p2 (0..pi)
+static float particles_unsigned_angle(const pbd_particle* p0, const pbd_particle* p1, const pbd_particle* p2)
+{
+    pbd_vec2 ref = {p1->position.x - p0->position.x, p1->position.y - p0->position.y};
+    pbd_vec2 cur = {p2->position.x - p1->position.x, p2->position.y - p1->position.y};
+    float lr = vdist(ref, vset(0.f, 0.f));
+    float lc = vdist(cur, vset(0.f, 0.f));
+    ref.x /= lr; ref.y /= lr;
+    cur.x /= lc; cur.y /= lc;
+    float cos_theta = ref.x * cur.x + ref.y * cur.y;
+    return acosf(cos_theta > 1.f ? 1.f : (cos_theta < -1.f ? -1.f : cos_theta));
+}
+
+static pbd_rig* build_rig(pbd_rig_capacity cap)
+{
+    void* buf = malloc(pbd_rig_size(&cap));
+    return pbd_rig_init(buf, &cap);
+}
+
+static pbd_instance* new_instance(const pbd_rig* rig)
+{
+    return pbd_instance_init(rig, (pbd_transform){.position = vset(0.f, 0.f), .rotation = 0.f}, malloc(pbd_instance_size(rig)));
+}
+
+//-----------------------------------------------------------------------------
+// distance
+
+TEST rig_distance_max_violated(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_distance(rig, 0, 1, 0.f, 5.f, 1.f);
+    ASSERT(pbd_rig_error(rig).code == PBD_OK);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("distance at max", fabsf(vdist(parts[0].position, parts[1].position) - 5.f) < 1e-4f);
+    ASSERTm("p0 moved", vsimilar(parts[0].position, vset(2.5f, 0.f), 1e-4f));
+    ASSERTm("p1 moved", vsimilar(parts[1].position, vset(7.5f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_distance_min_violated(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_distance(rig, 0, 1, 2.f, 10.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("distance at min", fabsf(vdist(parts[0].position, parts[1].position) - 2.f) < 1e-4f);
+    ASSERTm("p0 moved", vsimilar(parts[0].position, vset(-0.5f, 0.f), 1e-4f));
+    ASSERTm("p1 moved", vsimilar(parts[1].position, vset(1.5f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_distance_one_pinned(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_distance(rig, 0, 1, 0.f, 5.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("pinned stays", vsimilar(parts[0].position, vset(0.f, 0.f), 1e-6f));
+    ASSERTm("free takes full correction", vsimilar(parts[1].position, vset(5.f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_distance_coincident_particles(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(2.f, 3.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(2.f, 3.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_distance(rig, 0, 1, 1.f, 5.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("unchanged and finite",
+            vsimilar(parts[0].position, vset(2.f, 3.f), 1e-6f) && vsimilar(parts[1].position, vset(2.f, 3.f), 1e-6f));
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// angle
+
+TEST rig_angle_signed_clamped_to_max(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .angle = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 1.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_angle(rig, 0, 1, 2, 0.f, (float)M_PI_4, 1.f, true);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("clamped to max", fabsf(particles_angle(&parts[0], &parts[1], &parts[2]) - (float)M_PI_4) < 1e-4f);
+    PASS();
+}
+
+TEST rig_angle_signed_clamped_to_min(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .angle = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, -1.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_angle(rig, 0, 1, 2, -(float)M_PI_4, (float)M_PI, 1.f, true);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("clamped to min", fabsf(particles_angle(&parts[0], &parts[1], &parts[2]) + (float)M_PI_4) < 1e-4f);
+    PASS();
+}
+
+TEST rig_angle_signed_straddling_seam_clamps_to_max(void)
+{
+    // current angle -3.05 == +3.23 is just past max 3.0 across the +-pi seam:
+    // clamp to max with the short rotation, not to min the long way around
+    pbd_vec2 v2 = vset(cosf(-3.05f), sinf(-3.05f));
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .angle = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, v2, 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_angle(rig, 0, 1, 2, 0.1f, 3.0f, 1.f, true);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("clamped to max across the seam", fabsf(particles_angle(&parts[0], &parts[1], &parts[2]) - 3.0f) < 1e-3f);
+    PASS();
+}
+
+TEST rig_angle_signed_straddling_seam_clamps_to_min(void)
+{
+    // current angle +3.05 == -3.23 is just below min -3.0 across the +-pi seam:
+    // clamp to min with the short rotation, not to max the long way around
+    pbd_vec2 v2 = vset(cosf(3.05f), sinf(3.05f));
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .angle = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, v2, 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_angle(rig, 0, 1, 2, -3.0f, -0.1f, 1.f, true);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("clamped to min across the seam", fabsf(particles_angle(&parts[0], &parts[1], &parts[2]) + 3.0f) < 1e-3f);
+    PASS();
+}
+
+TEST rig_angle_unsigned_clamped_to_max(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .angle = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 1.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_angle(rig, 0, 1, 2, 0.f, (float)M_PI_4, 1.f, false);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("clamped to max", fabsf(particles_unsigned_angle(&parts[0], &parts[1], &parts[2]) - (float)M_PI_4) < 1e-4f);
+    PASS();
+}
+
+TEST rig_angle_unsigned_within_range_no_change(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .angle = 1});
+    pbd_rig_add_particle(rig, 0, vset(-1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_angle(rig, 0, 1, 2, 0.f, (float)M_PI_4, 1.f, false);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("unchanged",
+            vsimilar(parts[0].position, vset(-1.f, 0.f), 1e-6f) && vsimilar(parts[2].position, vset(1.f, 0.f), 1e-6f));
+    PASS();
+}
+
+TEST rig_distance_unequal_mass_weighting(void)
+{
+    // inv_mass 1 vs 3: the correction splits 1:3 (higher inv_mass moves more)
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 3.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_distance(rig, 0, 1, 0.f, 5.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("distance at max", fabsf(vdist(parts[0].position, parts[1].position) - 5.f) < 1e-4f);
+    ASSERTm("p0 moved 1/4 of the correction", vsimilar(parts[0].position, vset(1.25f, 0.f), 1e-4f));
+    ASSERTm("p1 moved 3/4 of the correction", vsimilar(parts[1].position, vset(6.25f, 0.f), 1e-4f));
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// elbow
+
+TEST rig_elbow_wrong_winding_straightens(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .elbow = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, -1.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_elbow(rig, 0, 1, 2, 1.f, (float)M_PI_4, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_vec2 a = {parts[0].position.x - parts[1].position.x, parts[0].position.y - parts[1].position.y};
+    pbd_vec2 b = {parts[2].position.x - parts[1].position.x, parts[2].position.y - parts[1].position.y};
+    float dot = (a.x * b.x + a.y * b.y) / (vdist(a, vset(0.f, 0.f)) * vdist(b, vset(0.f, 0.f)));
+    ASSERTm("straightened: arms anti-parallel, not folded together", fabsf(dot + 1.f) < 1e-3f);
+    PASS();
+}
+
+TEST rig_elbow_wrong_winding_negative_straightens(void)
+{
+    // cross(a, b) > 0 is the wrong side for rest_winding -1
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .elbow = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 1.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_elbow(rig, 0, 1, 2, -1.f, (float)M_PI_4, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_vec2 a = {parts[0].position.x - parts[1].position.x, parts[0].position.y - parts[1].position.y};
+    pbd_vec2 b = {parts[2].position.x - parts[1].position.x, parts[2].position.y - parts[1].position.y};
+    float dot = (a.x * b.x + a.y * b.y) / (vdist(a, vset(0.f, 0.f)) * vdist(b, vset(0.f, 0.f)));
+    ASSERTm("straightened: arms anti-parallel, not folded together", fabsf(dot + 1.f) < 1e-3f);
+    PASS();
+}
+
+TEST rig_elbow_min_angle_enforced(void)
+{
+    // starting angle pi/6 is below min_angle pi/4
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .elbow = 1});
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.8660254f, 0.5f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_elbow(rig, 0, 1, 2, 1.f, (float)M_PI_4, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("angle at min", fabsf(particles_angle(&parts[0], &parts[1], &parts[2]) - (float)M_PI_4) < 1e-4f);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// ik
+
+TEST rig_ik_solves_distances(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .ik = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 1.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(4.f, 0.f), 0.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_ik(rig, 0, 1, 2, 3.f, 3.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("radius0", fabsf(vdist(parts[0].position, parts[1].position) - 3.f) < 1e-4f);
+    ASSERTm("radius1", fabsf(vdist(parts[1].position, parts[2].position) - 3.f) < 1e-4f);
+    PASS();
+}
+
+TEST rig_ik_unreachable_straightens_toward_target(void)
+{
+    // p2 farther than radius0 + radius1: the limb straightens, p1 at radius0 from p0 along p0 -> p2
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .ik = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 1.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(100.f, 0.f), 0.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_ik(rig, 0, 1, 2, 1.f, 1.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("p1 at radius0 from p0 toward p2", vsimilar(parts[1].position, vset(1.f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_ik_unreachable_too_close_straightens_toward_target(void)
+{
+    // p2 closer than |radius0 - radius1|: the limb still straightens toward p2
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .ik = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 1.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(2.f, 0.f), 0.f, 0.f);
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_ik(rig, 0, 1, 2, 5.f, 1.f, 1.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("p1 at radius0 from p0 toward p2", vsimilar(parts[1].position, vset(5.f, 0.f), 1e-4f));
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// pose
+
+static pbd_rig* pose_rig(void)
+{
+    // p0/p1 form the root (position / forward), p2 is pulled by a pose constraint
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .pose = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_pose(rig, 2, 0.5f);
+    return rig;
+}
+
+TEST rig_pose_pulls_toward_target(void)
+{
+    pbd_rig* rig = pose_rig();
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_target(rig, inst, 2, vset(30.f, 0.f));
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    // authored 0.5 at 60 Hz, one iteration: k' = 1 - 0.5^1 = 0.5, one step halfway
+    ASSERTm("halfway to target", vsimilar(parts[2].position, vset(20.f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_pose_respects_instance_stiffness(void)
+{
+    pbd_rig* rig = pose_rig();
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_target(rig, inst, 2, vset(30.f, 0.f));
+    pbd_instance_set_stiffness(rig, inst, 2, 1.f);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("stiffness 1 snaps to target", vsimilar(parts[2].position, vset(30.f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_pose_zero_stiffness_holds(void)
+{
+    pbd_rig* rig = pose_rig();
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_target(rig, inst, 2, vset(30.f, 0.f));
+    pbd_instance_set_stiffness(rig, inst, 2, 0.f);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("no pull at stiffness 0", vsimilar(parts[2].position, vset(10.f, 0.f), 1e-6f));
+    PASS();
+}
+
+TEST rig_pose_target_round_trips_through_root_frame(void)
+{
+    // instance rotated by +90 degrees: root at (0,0) facing +y
+    pbd_rig* rig = pose_rig();
+    pbd_instance* inst = pbd_instance_init(rig, (pbd_transform){.position = vset(0.f, 0.f), .rotation = (float)M_PI_2},
+                                           malloc(pbd_instance_size(rig)));
+    pbd_instance_set_target(rig, inst, 2, vset(0.f, 30.f));   // world +y = root-local +x
+    pbd_instance_set_stiffness(rig, inst, 2, 1.f);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("particle pulled to world target", vsimilar(parts[2].position, vset(0.f, 30.f), 1e-4f));
+    PASS();
+}
+
+TEST rig_reset_pose_restores_rest_target(void)
+{
+    pbd_rig* rig = pose_rig();
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_target(rig, inst, 2, vset(30.f, 0.f));
+    pbd_instance_set_stiffness(rig, inst, 2, 1.f);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    ASSERTm("moved to target", vsimilar(parts[2].position, vset(30.f, 0.f), 1e-4f));
+
+    pbd_instance_reset_pose(rig, inst);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);   // stiffness back to authored 0.5
+    ASSERTm("pulled halfway back to rest", vsimilar(parts[2].position, vset(20.f, 0.f), 1e-4f));
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// builder errors
+
+TEST rig_error_capacity(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 1});
+    uint32_t a = pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    uint32_t b = pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    uint32_t d = pbd_rig_add_distance(rig, 0, 0, 1.f, 1.f, 1.f);
+
+    ASSERT(a == 0);
+    ASSERT(b == PBD_INVALID);
+    ASSERT(d == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("capacity error", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_PARTICLE && e.ordinal == 1);
+    ASSERTm("sticky: rig unchanged", pbd_rig_num_particles(rig) == 1);
+    PASS();
+}
+
+TEST rig_error_duplicate_id(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2});
+    uint32_t id = pbd_id("a");
+    pbd_rig_add_particle(rig, id, vset(0.f, 0.f), 1.f, 0.f);
+    uint32_t b = pbd_rig_add_particle(rig, id, vset(1.f, 0.f), 1.f, 0.f);
+
+    ASSERT(b == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("duplicate id error", e.code == PBD_ERROR_DUPLICATE_ID && e.kind == PBD_KIND_PARTICLE && e.ordinal == 1);
+    PASS();
+}
+
+TEST rig_error_index(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 1, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    uint32_t d = pbd_rig_add_distance(rig, 0, 5, 1.f, 1.f, 1.f);
+
+    ASSERT(d == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("index error", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_DISTANCE && e.ordinal == 0);
+    PASS();
+}
+
+TEST rig_error_value(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1, .pose = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    uint32_t d = pbd_rig_add_distance(rig, 0, 1, 5.f, 1.f, 1.f);   // min > max
+    ASSERT(d == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("min > max", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_DISTANCE && e.ordinal == 0);
+
+    // fresh rig: second pose constraint on one particle
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 2, .pose = 2});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 1);
+    ASSERT(pbd_rig_add_pose(rig2, 0, 0.5f) == 0);
+    ASSERT(pbd_rig_add_pose(rig2, 0, 0.5f) == PBD_INVALID);
+    pbd_error e2 = pbd_rig_error(rig2);
+    ASSERTm("duplicate pose", e2.code == PBD_ERROR_VALUE && e2.kind == PBD_KIND_POSE && e2.ordinal == 1);
+    PASS();
+}
+
+TEST rig_error_root(void)
+{
+    // invalid indices
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 5);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("invalid root index", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_RIG);
+
+    // same particle for position and forward
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 1});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 0);
+    e = pbd_rig_error(rig2);
+    ASSERTm("degenerate root", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_RIG);
+
+    // never set
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.particles = 2});
+    pbd_rig_add_particle(rig3, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(1.f, 0.f), 1.f, 0.f);
+    e = pbd_rig_error(rig3);
+    ASSERTm("root not set is a live error", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_RIG);
+    PASS();
+}
+
+TEST rig_error_sticky_keeps_first(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_distance(rig, 0, 1, 5.f, 1.f, 1.f);       // VALUE, distance #0
+    pbd_rig_add_distance(rig, 0, 9, 1.f, 1.f, 1.f);       // INDEX, ignored: error is sticky
+
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("first error kept", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_DISTANCE && e.ordinal == 0);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// ids and find
+
+TEST rig_find_resolves_ids(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3});
+    pbd_rig_add_particle(rig, pbd_id("head"), vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, pbd_id("tail"), vset(2.f, 0.f), 1.f, 0.f);
+
+    ASSERT(pbd_rig_find(rig, pbd_id("head")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("tail")) == 2);
+    ASSERT(pbd_rig_find(rig, pbd_id("nope")) == PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, 0) == PBD_INVALID);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// instancing
+
+TEST instance_rest_pose_transformed(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(20.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+
+    pbd_instance* inst = pbd_instance_init(rig, (pbd_transform){.position = vset(100.f, 200.f), .rotation = (float)M_PI_2},
+                                           malloc(pbd_instance_size(rig)));
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("p0 at transform origin", vsimilar(parts[0].position, vset(100.f, 200.f), 1e-5f));
+    ASSERTm("p1 rotated +y", vsimilar(parts[1].position, vset(100.f, 210.f), 1e-5f));
+    ASSERTm("p2 rotated +y", vsimilar(parts[2].position, vset(100.f, 220.f), 1e-5f));
+    PASS();
+}
+
+TEST instance_root_frame_recovered(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(5.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+
+    pbd_instance* inst = pbd_instance_init(rig, (pbd_transform){.position = vset(30.f, -40.f), .rotation = (float)M_PI},
+                                           malloc(pbd_instance_size(rig)));
+    pbd_frame root = pbd_instance_root(rig, inst);
+
+    ASSERTm("root position", vsimilar(root.position, vset(30.f, -40.f), 1e-5f));
+    ASSERTm("root forward rotated 180", vsimilar(root.forward, vset(-1.f, 0.f), 1e-5f));
+    PASS();
+}
+
+TEST instance_memcpy_is_position_independent(void)
+{
+    // a live instance moved to a new buffer (swap-to-last delete) keeps behaving identically
+    pbd_rig* rig = pose_rig();
+    uint32_t size = pbd_instance_size(rig);
+    uint8_t* buf1 = malloc(size);
+    uint8_t* buf2 = malloc(size);
+    pbd_instance* a = pbd_instance_init(rig, (pbd_transform){.position = vset(0.f, 0.f), .rotation = 0.f}, buf1);
+    pbd_instance* b = pbd_instance_init(rig, (pbd_transform){.position = vset(0.f, 0.f), .rotation = 0.f}, buf2);
+
+    // run 5 frames on a, then move it to buf2's slot... simplest: memcpy the live state
+    for (int f = 0; f < 5; ++f)
+    {
+        pbd_instance_set_target(rig, a, 2, vset(10.f + (float)f * 2.f, (float)f));
+        pbd_instance_solve(rig, a, 1.f / 60.f, NULL, NULL);
+    }
+    memcpy(buf2, buf1, size);   // "swap-to-last delete" move
+
+    for (int f = 5; f < 10; ++f)
+    {
+        pbd_instance_set_target(rig, a, 2, vset(10.f + (float)f * 2.f, (float)f));
+        pbd_instance_set_target(rig, b, 2, vset(10.f + (float)f * 2.f, (float)f));
+        pbd_instance_solve(rig, a, 1.f / 60.f, NULL, NULL);
+        pbd_instance_solve(rig, b, 1.f / 60.f, NULL, NULL);
+    }
+
+    pbd_particle* pa = pbd_instance_particles(rig, a);
+    pbd_particle* pb = pbd_instance_particles(rig, b);
+    ASSERTm("moved instance gives the same result", vsimilar(pa[2].position, pb[2].position, 1e-6f));
+    PASS();
+}
+
+TEST rig_bytes_unchanged_after_frame(void)
+{
+    pbd_rig* rig = pose_rig();
+    uint32_t rig_size = pbd_rig_size(&(pbd_rig_capacity){.particles = 3, .pose = 1});
+    uint8_t* snapshot = malloc(rig_size);
+    memcpy(snapshot, rig, rig_size);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_target(rig, inst, 2, vset(30.f, 0.f));
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+
+    ASSERTm("rig is read-only at runtime", memcmp(snapshot, rig, rig_size) == 0);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// frame-rate independence
+
+// particle 2 of pose_rig() is pulled toward a fixed target; after 0.1 s the
+// remaining displacement fraction must be (1 - 0.5)^6 regardless of Hz / iterations
+static float pose_spring_final_x(float dt, uint32_t iterations, uint32_t num_steps)
+{
+    pbd_rig_capacity cap = {.particles = 3, .pose = 1};
+    pbd_rig* rig = build_rig(cap);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(1.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, iterations, 0.f);
+    pbd_rig_add_pose(rig, 2, 0.5f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_set_target(rig, inst, 2, vset(110.f, 0.f));   // 100 units from rest
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    for (uint32_t s = 0; s < num_steps; ++s)
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    return parts[2].position.x;
+}
+
+TEST frame_rate_pose_spring_independent(void)
+{
+    // 0.1 s = 6 authored frames: remaining fraction (0.5)^6 ~= 0.015625
+    float expected = 10.f + 100.f * (1.f - 0.015625f);
+    float r30 = pose_spring_final_x(1.f / 30.f, 1, 3);
+    float r60 = pose_spring_final_x(1.f / 60.f, 1, 6);
+    float r120 = pose_spring_final_x(1.f / 120.f, 1, 12);
+    float r60i2 = pose_spring_final_x(1.f / 60.f, 2, 6);
+    float r60i8 = pose_spring_final_x(1.f / 60.f, 8, 6);
+
+    ASSERTm("30 Hz", fabsf(r30 - expected) < 1e-3f);
+    ASSERTm("60 Hz", fabsf(r60 - expected) < 1e-3f);
+    ASSERTm("120 Hz", fabsf(r120 - expected) < 1e-3f);
+    ASSERTm("60 Hz, 2 iterations", fabsf(r60i2 - expected) < 1e-3f);
+    ASSERTm("60 Hz, 8 iterations", fabsf(r60i8 - expected) < 1e-3f);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// substepping
+
+// pinned p0 dragged +X by the game; soft distance [5,5] (k = 0.5 at 60 Hz) on p1.
+// Same total path at 30 Hz (substepped) and 120 Hz (no substeps needed) must end close.
+static float drag_final_x(float dt, uint32_t num_frames, float per_frame, float substep_distance)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .distance = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);   // pinned driver
+    pbd_rig_add_particle(rig, 0, vset(5.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, substep_distance);
+    pbd_rig_add_distance(rig, 0, 1, 5.f, 5.f, 0.5f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    for (uint32_t f = 0; f < num_frames; ++f)
+    {
+        parts[0].position.x += per_frame;
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    }
+    return parts[1].position.x;
+}
+
+TEST substepping_matches_high_frame_rate(void)
+{
+    // 200 units total: 30 frames * 6.667 @30 Hz with substep distance 2
+    //                       vs 120 frames * 1.667 @120 Hz, no substepping needed
+    float slow = drag_final_x(1.f / 30.f, 30, 200.f / 30.f, 2.f);
+    float fast = drag_final_x(1.f / 120.f, 120, 200.f / 120.f, 0.f);
+
+    ASSERTm("substepped 30 Hz tracks un-substepped 120 Hz", fabsf(slow - fast) < 0.5f);
+    // and the soft constraint visibly lagged: p1 is not at p0 + 5
+    ASSERTm("soft constraint lags", slow < 200.f + 5.f - 0.5f);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// iteration hook
+
+typedef struct hook_state
+{
+    uint32_t calls;
+    float push;
+} hook_state;
+
+static void hook_push(void* user, pbd_particle* particles, const float* radii, uint32_t num_particles)
+{
+    hook_state* hs = user;
+    (void)radii;
+    hs->calls++;
+    for (uint32_t i = 0; i < num_particles; ++i)
+        if (particles[i].inv_mass > 0.f)
+            particles[i].position.x += hs->push;
+}
+
+TEST hook_called_per_iteration_and_moves_particles(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 4, 0.f);
+
+    pbd_instance* inst = new_instance(rig);
+    hook_state hs = {.calls = 0, .push = 0.5f};
+    pbd_instance_solve(rig, inst, 1.f / 60.f, hook_push, &hs);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    ASSERTm("called once per iteration", hs.calls == 4);
+    ASSERTm("hook displacement accumulated", vsimilar(parts[0].position, vset(2.f, 0.f), 1e-5f));
+    ASSERTm("all free particles moved", vsimilar(parts[1].position, vset(12.f, 0.f), 1e-5f));
+    PASS();
+}
+
+TEST hook_null_changes_nothing(void)
+{
+    pbd_rig* rig = pose_rig();
+    pbd_instance* inst = new_instance(rig);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    // pose constraint at stiffness 0.5 pulled p2 halfway to its rest target: no move at rest
+    ASSERTm("rest pose stable with NULL hook", vsimilar(parts[2].position, vset(10.f, 0.f), 1e-6f));
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
+// skinning
+
+TEST skin_attachment_rest_position(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    ASSERT(pbd_rig_add_attachment(rig, pbd_id("hook"), 0, 1, 0.5f, 3.f) == 0);
+    ASSERT(pbd_rig_add_attachment(rig, 0, 0, 1, 0.f, -2.f) == 1);
+    ASSERT(pbd_rig_error(rig).code == PBD_OK);
+
+    ASSERT(pbd_skin_num_points(rig) == 4);
+    pbd_instance* inst = new_instance(rig);
+    pbd_vec2 pts[4];
+    pbd_skin_evaluate(rig, inst, pts);
+
+    ASSERTm("particles come first", vsimilar(pts[0], vset(0.f, 0.f), 1e-6f) && vsimilar(pts[1], vset(10.f, 0.f), 1e-6f));
+    ASSERTm("lerp(a, b, t) + normal(a->b) * offset", vsimilar(pts[2], vset(5.f, 3.f), 1e-6f));
+    ASSERTm("negative offset goes the other side", vsimilar(pts[3], vset(0.f, -2.f), 1e-6f));
+    PASS();
+}
+
+TEST skin_attachment_follows_bone_rotation_and_stretch(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_attachment(rig, pbd_id("hook"), 0, 1, 0.25f, 2.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    // game drives the bone end +90 deg and stretches it from 10 to 12
+    parts[1].position = vset(0.f, 12.f);
+
+    pbd_vec2 pts[3];
+    pbd_skin_evaluate(rig, inst, pts);
+    ASSERTm("point tracks the moved bone", vsimilar(pts[2], vset(-2.f, 3.f), 1e-6f));
+    PASS();
+}
+
+TEST skin_attachment_coincident_bone_no_nan(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 1});
+    pbd_rig_add_particle(rig, 0, vset(5.f, 5.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(5.f, 5.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_attachment(rig, 0, 0, 1, 0.5f, 3.f);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_vec2 pts[3];
+    pbd_skin_evaluate(rig, inst, pts);
+    ASSERTm("falls back to the bone point", vsimilar(pts[2], vset(5.f, 5.f), 1e-6f));
+    PASS();
+}
+
+TEST rig_attachment_errors(void)
+{
+    // bone endpoint out of range
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 1});
+    pbd_rig_add_particle(rig, pbd_id("a"), vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    ASSERT(pbd_rig_add_attachment(rig, 0, 0, 5, 0.f, 0.f) == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("index error", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_ATTACHMENT && e.ordinal == 0);
+
+    // id already used by a particle (one id space across kinds)
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 1});
+    pbd_rig_add_particle(rig2, pbd_id("a"), vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(10.f, 0.f), 1.f, 0.f);
+    ASSERT(pbd_rig_add_attachment(rig2, pbd_id("a"), 0, 1, 0.f, 0.f) == PBD_INVALID);
+    e = pbd_rig_error(rig2);
+    ASSERTm("cross-kind duplicate id", e.code == PBD_ERROR_DUPLICATE_ID && e.kind == PBD_KIND_ATTACHMENT && e.ordinal == 0);
+
+    // id already used by another attachment
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 2});
+    pbd_rig_add_particle(rig3, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig3, 0, 1);
+    ASSERT(pbd_rig_add_attachment(rig3, pbd_id("a"), 0, 1, 0.f, 0.f) == 0);
+    ASSERT(pbd_rig_add_attachment(rig3, pbd_id("a"), 0, 1, 0.f, 0.f) == PBD_INVALID);
+    e = pbd_rig_error(rig3);
+    ASSERTm("duplicate attachment id", e.code == PBD_ERROR_DUPLICATE_ID && e.kind == PBD_KIND_ATTACHMENT && e.ordinal == 1);
+
+    // capacity
+    pbd_rig* rig4 = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 1});
+    pbd_rig_add_particle(rig4, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig4, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig4, 0, 1);
+    ASSERT(pbd_rig_add_attachment(rig4, 0, 0, 1, 0.f, 0.f) == 0);
+    ASSERT(pbd_rig_add_attachment(rig4, 0, 0, 1, 0.f, 0.f) == PBD_INVALID);
+    e = pbd_rig_error(rig4);
+    ASSERTm("capacity error", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_ATTACHMENT && e.ordinal == 1);
+    PASS();
+}
+
+TEST rig_find_resolves_attachments(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .attachments = 2});
+    pbd_rig_add_particle(rig, pbd_id("head"), vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    ASSERT(pbd_rig_add_attachment(rig, pbd_id("hook"), 0, 1, 0.5f, 3.f) == 0);
+    ASSERT(pbd_rig_add_attachment(rig, pbd_id("eye"), 0, 1, 0.5f, -3.f) == 1);
+
+    ASSERT(pbd_rig_find(rig, pbd_id("hook")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("eye")) == 1);
+    ASSERT(pbd_rig_find(rig, pbd_id("head")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("nope")) == PBD_INVALID);
+    PASS();
+}
+
+SUITE(pbd_suite)
+{
+    RUN_TEST(rig_distance_max_violated);
+    RUN_TEST(rig_distance_min_violated);
+    RUN_TEST(rig_distance_one_pinned);
+    RUN_TEST(rig_distance_coincident_particles);
+    RUN_TEST(rig_angle_signed_clamped_to_max);
+    RUN_TEST(rig_angle_signed_clamped_to_min);
+    RUN_TEST(rig_angle_signed_straddling_seam_clamps_to_max);
+    RUN_TEST(rig_angle_signed_straddling_seam_clamps_to_min);
+    RUN_TEST(rig_angle_unsigned_clamped_to_max);
+    RUN_TEST(rig_angle_unsigned_within_range_no_change);
+    RUN_TEST(rig_distance_unequal_mass_weighting);
+    RUN_TEST(rig_elbow_wrong_winding_straightens);
+    RUN_TEST(rig_elbow_wrong_winding_negative_straightens);
+    RUN_TEST(rig_elbow_min_angle_enforced);
+    RUN_TEST(rig_ik_solves_distances);
+    RUN_TEST(rig_ik_unreachable_straightens_toward_target);
+    RUN_TEST(rig_ik_unreachable_too_close_straightens_toward_target);
+    RUN_TEST(rig_pose_pulls_toward_target);
+    RUN_TEST(rig_pose_respects_instance_stiffness);
+    RUN_TEST(rig_pose_zero_stiffness_holds);
+    RUN_TEST(rig_pose_target_round_trips_through_root_frame);
+    RUN_TEST(rig_reset_pose_restores_rest_target);
+    RUN_TEST(rig_error_capacity);
+    RUN_TEST(rig_error_duplicate_id);
+    RUN_TEST(rig_error_index);
+    RUN_TEST(rig_error_value);
+    RUN_TEST(rig_error_root);
+    RUN_TEST(rig_error_sticky_keeps_first);
+    RUN_TEST(rig_find_resolves_ids);
+    RUN_TEST(instance_rest_pose_transformed);
+    RUN_TEST(instance_root_frame_recovered);
+    RUN_TEST(instance_memcpy_is_position_independent);
+    RUN_TEST(rig_bytes_unchanged_after_frame);
+    RUN_TEST(frame_rate_pose_spring_independent);
+    RUN_TEST(substepping_matches_high_frame_rate);
+    RUN_TEST(hook_called_per_iteration_and_moves_particles);
+    RUN_TEST(hook_null_changes_nothing);
+    RUN_TEST(skin_attachment_rest_position);
+    RUN_TEST(skin_attachment_follows_bone_rotation_and_stretch);
+    RUN_TEST(skin_attachment_coincident_bone_no_nan);
+    RUN_TEST(rig_attachment_errors);
+    RUN_TEST(rig_find_resolves_attachments);
+}
