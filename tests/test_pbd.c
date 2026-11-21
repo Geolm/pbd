@@ -729,6 +729,254 @@ TEST rig_find_resolves_motors(void)
 }
 
 //-----------------------------------------------------------------------------
+// animation
+
+// In these tests the pose constraint has stiffness 1 with one iteration, so after
+// a solve the particle sits exactly on the pose target: the particle position
+// is the sampled value.
+
+TEST clip_sample_exact_at_keys(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .pose = 1, .clips = 1, .channels = 1, .keys = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);     // root
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);    // driven
+    pbd_rig_add_particle(rig, 0, vset(20.f, 0.f), 0.f, 0.f);    // pinned forward reference keeps the root frame unrotated
+    pbd_rig_set_root(rig, 0, 2);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_pose(rig, 1, 1.f);
+    ASSERT(pbd_rig_add_clip(rig, pbd_id("walk"), 1.f, false) == 0);
+    pbd_key keys[2] = {{0.f, {5.f, 5.f}}, {1.f, {15.f, -5.f}}};
+    ASSERT(pbd_rig_add_channel(rig, 1, keys, 2) == 0);
+    ASSERT(pbd_rig_error(rig).code == PBD_OK);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_clip_sample(rig, 0, 0.f, 1.f, inst);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("exact value at the first key", vsimilar(parts[1].position, vset(5.f, 5.f), 1e-5f));
+
+    pbd_clip_sample(rig, 0, 1.f, 1.f, inst);
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("exact value at the last key", vsimilar(parts[1].position, vset(15.f, -5.f), 1e-5f));
+    PASS();
+}
+
+TEST clip_sample_linear_run_stays_linear(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 1, .channels = 1, .keys = 4});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_pose(rig, 1, 1.f);
+    pbd_rig_add_clip(rig, 0, 1.f, false);
+    pbd_key keys[4] = {{0.f, {10.f, 0.f}}, {0.25f, {20.f, 0.f}}, {0.5f, {30.f, 0.f}}, {0.75f, {40.f, 0.f}}};
+    pbd_rig_add_channel(rig, 1, keys, 4);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_clip_sample(rig, 0, 0.375f, 1.f, inst);    // midpoint of the 20 -> 30 segment
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("equally spaced linear keys interpolate linearly", vsimilar(parts[1].position, vset(25.f, 0.f), 1e-4f));
+    PASS();
+}
+
+TEST clip_sample_loop_wraps_and_nonloop_clamps(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 2, .channels = 2, .keys = 4});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_pose(rig, 1, 1.f);
+    ASSERT(pbd_rig_add_clip(rig, 0, 1.f, true) == 0);
+    pbd_key keys[2] = {{0.f, {0.f, 0.f}}, {1.f, {10.f, 0.f}}};
+    pbd_rig_add_channel(rig, 1, keys, 2);    // channels go to the last added clip
+    ASSERT(pbd_rig_add_clip(rig, 0, 1.f, false) == 1);
+    pbd_rig_add_channel(rig, 1, keys, 2);
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_clip_sample(rig, 0, 1.5f, 1.f, inst);    // wraps to 0.5
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("looping clip wraps time", vsimilar(parts[1].position, vset(5.f, 0.f), 1e-5f));
+
+    pbd_clip_sample(rig, 0, 2.75f, 1.f, inst);   // wraps to 0.75
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("wraps over several cycles", vsimilar(parts[1].position, vset(7.5f, 0.f), 1e-5f));
+
+    pbd_clip_sample(rig, 1, 5.f, 1.f, inst);     // clamps to the end
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("non-looping clip clamps to duration", vsimilar(parts[1].position, vset(10.f, 0.f), 1e-5f));
+
+    pbd_clip_sample(rig, 1, -2.f, 1.f, inst);    // clamps to the start
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("non-looping clip clamps to zero", vsimilar(parts[1].position, vset(0.f, 0.f), 1e-5f));
+    PASS();
+}
+
+TEST clip_sample_weight_blending(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 2, .channels = 2, .keys = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_pose(rig, 1, 1.f);
+    pbd_rig_add_clip(rig, 0, 1.f, false);
+    pbd_key open[1] = {{0.f, {20.f, 0.f}}};
+    pbd_key closed[1] = {{0.f, {0.f, 0.f}}};
+    pbd_rig_add_channel(rig, 1, open, 1);    // -> clip 0
+    pbd_rig_add_clip(rig, 0, 1.f, false);
+    pbd_rig_add_channel(rig, 1, closed, 1);  // -> clip 1
+
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+
+    pbd_clip_sample(rig, 0, 0.f, 0.f, inst);    // weight 0: the target is untouched
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("weight 0 leaves the rest target", vsimilar(parts[1].position, vset(10.f, 0.f), 1e-5f));
+
+    pbd_clip_sample(rig, 0, 0.f, 0.5f, inst);   // halfway from rest (10,0) to (20,0)
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("weight 0.5 blends halfway", vsimilar(parts[1].position, vset(15.f, 0.f), 1e-5f));
+
+    pbd_clip_sample(rig, 0, 0.f, 1.f, inst);    // fully open
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("weight 1 takes the sampled value", vsimilar(parts[1].position, vset(20.f, 0.f), 1e-5f));
+
+    pbd_clip_sample(rig, 1, 0.f, 0.5f, inst);   // crossfade toward the closed clip: (20,0) -> (0,0) at weight 0.5
+    pbd_instance_solve(rig, inst, 1.f / 60.f, NULL, NULL);
+    ASSERTm("layering order is call order", vsimilar(parts[1].position, vset(10.f, 0.f), 1e-5f));
+    PASS();
+}
+
+TEST rig_clip_errors(void)
+{
+    // duration <= 0
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.clips = 1});
+    ASSERT(pbd_rig_add_clip(rig, 0, 0.f, false) == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("zero duration", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_CLIP && e.ordinal == 0);
+
+    // id already used by a particle (one id space across kinds)
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 1, .clips = 1});
+    pbd_rig_add_particle(rig2, pbd_id("walk"), vset(0.f, 0.f), 1.f, 0.f);
+    ASSERT(pbd_rig_add_clip(rig2, pbd_id("walk"), 1.f, false) == PBD_INVALID);
+    e = pbd_rig_error(rig2);
+    ASSERTm("cross-kind duplicate id", e.code == PBD_ERROR_DUPLICATE_ID && e.kind == PBD_KIND_CLIP && e.ordinal == 0);
+
+    // capacity
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.clips = 1});
+    ASSERT(pbd_rig_add_clip(rig3, 0, 1.f, false) == 0);
+    ASSERT(pbd_rig_add_clip(rig3, 0, 1.f, false) == PBD_INVALID);
+    e = pbd_rig_error(rig3);
+    ASSERTm("capacity error", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_CLIP && e.ordinal == 1);
+    PASS();
+}
+
+TEST rig_channel_errors(void)
+{
+    // channel before any clip
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .channels = 1, .keys = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_add_pose(rig, 1, 1.f);
+    pbd_key keys[1] = {{0.f, {5.f, 0.f}}};
+    ASSERT(pbd_rig_add_channel(rig, 1, keys, 1) == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("no clip to add to", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_CHANNEL && e.ordinal == 0);
+
+    // particle without a pose constraint
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 2, .clips = 1, .channels = 1, .keys = 1});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 1);
+    pbd_rig_add_clip(rig2, 0, 1.f, false);
+    ASSERT(pbd_rig_add_channel(rig2, 1, keys, 1) == PBD_INVALID);
+    e = pbd_rig_error(rig2);
+    ASSERTm("particle has no pose constraint", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_CHANNEL && e.ordinal == 0);
+
+    // no keys
+    pbd_rig* rig_nokeys = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 1, .channels = 1, .keys = 2});
+    pbd_rig_add_particle(rig_nokeys, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig_nokeys, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig_nokeys, 0, 1);
+    pbd_rig_add_pose(rig_nokeys, 1, 1.f);
+    pbd_rig_add_clip(rig_nokeys, 0, 1.f, false);
+    ASSERT(pbd_rig_add_channel(rig_nokeys, 1, keys, 0) == PBD_INVALID);
+    e = pbd_rig_error(rig_nokeys);
+    ASSERTm("no keys", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_CHANNEL && e.ordinal == 0);
+
+    // non-increasing times
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 1, .channels = 1, .keys = 2});
+    pbd_rig_add_particle(rig3, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig3, 0, 1);
+    pbd_rig_add_pose(rig3, 1, 1.f);
+    pbd_rig_add_clip(rig3, 0, 1.f, false);
+    pbd_key bad[2] = {{0.5f, {0.f, 0.f}}, {0.25f, {0.f, 0.f}}};
+    ASSERT(pbd_rig_add_channel(rig3, 1, bad, 2) == PBD_INVALID);
+    e = pbd_rig_error(rig3);
+    ASSERTm("non-increasing times", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_CHANNEL && e.ordinal == 0);
+
+    // key time outside [0, duration]
+    pbd_rig* rig4 = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 1, .channels = 1, .keys = 2});
+    pbd_rig_add_particle(rig4, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig4, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig4, 0, 1);
+    pbd_rig_add_pose(rig4, 1, 1.f);
+    pbd_rig_add_clip(rig4, 0, 1.f, false);
+    pbd_key late[1] = {{2.f, {0.f, 0.f}}};
+    ASSERT(pbd_rig_add_channel(rig4, 1, late, 1) == PBD_INVALID);
+    e = pbd_rig_error(rig4);
+    ASSERTm("key outside the clip duration", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_CHANNEL && e.ordinal == 0);
+
+    // key capacity
+    pbd_rig* rig5 = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 1, .channels = 1, .keys = 1});
+    pbd_rig_add_particle(rig5, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig5, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig5, 0, 1);
+    pbd_rig_add_pose(rig5, 1, 1.f);
+    pbd_rig_add_clip(rig5, 0, 1.f, false);
+    pbd_key two[2] = {{0.f, {0.f, 0.f}}, {1.f, {10.f, 0.f}}};
+    ASSERT(pbd_rig_add_channel(rig5, 1, two, 2) == PBD_INVALID);
+    e = pbd_rig_error(rig5);
+    ASSERTm("keys overflow the capacity", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_CHANNEL && e.ordinal == 0);
+
+    // channel capacity
+    pbd_rig* rig6 = build_rig((pbd_rig_capacity){.particles = 2, .pose = 1, .clips = 1, .channels = 1, .keys = 4});
+    pbd_rig_add_particle(rig6, 0, vset(0.f, 0.f), 0.f, 0.f);
+    pbd_rig_add_particle(rig6, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig6, 0, 1);
+    pbd_rig_add_pose(rig6, 1, 1.f);
+    pbd_rig_add_clip(rig6, 0, 1.f, false);
+    ASSERT(pbd_rig_add_channel(rig6, 1, keys, 1) == 0);
+    ASSERT(pbd_rig_add_channel(rig6, 1, keys, 1) == PBD_INVALID);
+    e = pbd_rig_error(rig6);
+    ASSERTm("channel capacity", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_CHANNEL && e.ordinal == 1);
+    PASS();
+}
+
+TEST rig_find_resolves_clips(void)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 1, .clips = 2});
+    pbd_rig_add_particle(rig, pbd_id("body"), vset(0.f, 0.f), 1.f, 0.f);
+    ASSERT(pbd_rig_add_clip(rig, pbd_id("walk"), 1.f, true) == 0);
+    ASSERT(pbd_rig_add_clip(rig, pbd_id("lunge"), 0.5f, false) == 1);
+
+    ASSERT(pbd_rig_find(rig, pbd_id("walk")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("lunge")) == 1);
+    ASSERT(pbd_rig_find(rig, pbd_id("body")) == 0);
+    ASSERT(pbd_rig_find(rig, pbd_id("nope")) == PBD_INVALID);
+    PASS();
+}
+
+//-----------------------------------------------------------------------------
 // builder errors
 
 TEST rig_error_capacity(void)
@@ -1214,6 +1462,13 @@ SUITE(pbd_suite)
     RUN_TEST(rig_motor_errors);
     RUN_TEST(rig_slider_errors);
     RUN_TEST(rig_find_resolves_motors);
+    RUN_TEST(clip_sample_exact_at_keys);
+    RUN_TEST(clip_sample_linear_run_stays_linear);
+    RUN_TEST(clip_sample_loop_wraps_and_nonloop_clamps);
+    RUN_TEST(clip_sample_weight_blending);
+    RUN_TEST(rig_clip_errors);
+    RUN_TEST(rig_channel_errors);
+    RUN_TEST(rig_find_resolves_clips);
     RUN_TEST(rig_error_capacity);
     RUN_TEST(rig_error_duplicate_id);
     RUN_TEST(rig_error_index);

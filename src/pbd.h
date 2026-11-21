@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
-#define PBD_VERSION "0.3.0"
+#define PBD_VERSION "0.4.0"
 
 // sentinel returned by the builder and lookup functions on failure / miss
 #define PBD_INVALID (UINT32_MAX)
@@ -14,6 +14,7 @@ typedef struct pbd_vec2 { float x, y; } pbd_vec2;
 typedef struct pbd_particle { pbd_vec2 position; float inv_mass; } pbd_particle;
 typedef struct pbd_transform { pbd_vec2 position; float rotation; } pbd_transform;     // instancing placement
 typedef struct pbd_frame { pbd_vec2 position, forward; } pbd_frame;                   // root frame, forward normalized
+typedef struct pbd_key { float time; pbd_vec2 value; } pbd_key;                       // root-local value, like the rest pose
 
 typedef enum pbd_error_code { PBD_OK, PBD_ERROR_CAPACITY, PBD_ERROR_INDEX, PBD_ERROR_DUPLICATE_ID, PBD_ERROR_VALUE } pbd_error_code;
 typedef enum pbd_kind { PBD_KIND_PARTICLE, PBD_KIND_DISTANCE, PBD_KIND_ANGLE, PBD_KIND_ELBOW, PBD_KIND_IK, PBD_KIND_POSE,
@@ -54,6 +55,8 @@ uint32_t pbd_rig_add_pose(pbd_rig* rig, uint32_t particle, float stiffness);    
 uint32_t pbd_rig_add_attachment(pbd_rig* rig, uint32_t id, uint32_t a, uint32_t b, float t, float offset);   // lerp(a, b, t) + normal(a->b) * offset
 uint32_t pbd_rig_add_motor(pbd_rig* rig, uint32_t id, uint32_t p0, uint32_t p1, uint32_t p2, float speed);   // rotates p2 around p1, at most speed rad/s
 uint32_t pbd_rig_add_slider(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2, float min, float max);      // keeps p2 on the p0->p1 line at t in [min, max]
+uint32_t pbd_rig_add_clip(pbd_rig* rig, uint32_t id, float duration, bool loop);
+uint32_t pbd_rig_add_channel(pbd_rig* rig, uint32_t particle, const pbd_key* keys, uint32_t num_keys);      // to the last added clip, keys are copied
 pbd_error pbd_rig_error(const pbd_rig* rig);    // {code, kind, ordinal} of the first failed call, code PBD_OK if none
 
 //-----------------------------------------------------------------------------
@@ -82,6 +85,10 @@ void     pbd_instance_reset_pose(const pbd_rig* rig, pbd_instance* instance);
 void     pbd_instance_set_motor(const pbd_rig* rig, pbd_instance* instance, uint32_t motor, float target_angle);
 void     pbd_instance_set_target(const pbd_rig* rig, pbd_instance* instance, uint32_t particle, pbd_vec2 world_position);
 void     pbd_instance_set_stiffness(const pbd_rig* rig, pbd_instance* instance, uint32_t particle, float stiffness);
+
+// samples a clip's channels into the instance's pose targets: target = lerp(target, sampled, weight),
+// so layering order is call order (crossfade A -> B: sample A at weight 1, then B at weight s)
+void     pbd_clip_sample(const pbd_rig* rig, uint32_t clip, float time, float weight, pbd_instance* instance);
 
 // optional hook called at the start of each iteration, before the constraints
 // (so bone lengths and limits keep the last word); user code must respect inv_mass

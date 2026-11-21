@@ -112,12 +112,6 @@ typedef struct pbd_channel
     uint32_t pose, first_key, num_keys;
 } pbd_channel;
 
-typedef struct pbd_key
-{
-    float time;
-    pbd_vec2 value;
-} pbd_key;
-
 enum
 {
     PBD_RIG_PARTICLES,
@@ -253,6 +247,10 @@ static bool rig_id_used(const pbd_rig* rig, uint32_t id)
     const pbd_motor_constraint* motors = rig_array_const(rig, PBD_RIG_MOTOR);
     for (uint32_t i = 0; i < h->counts[PBD_RIG_MOTOR]; ++i)
         if (motors[i].id == id)
+            return true;
+    const pbd_clip* clips = rig_array_const(rig, PBD_RIG_CLIPS);
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_CLIPS]; ++i)
+        if (clips[i].id == id)
             return true;
     return false;
 }
@@ -611,6 +609,95 @@ uint32_t pbd_rig_add_slider(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2,
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
+uint32_t pbd_rig_add_clip(pbd_rig* rig, uint32_t id, float duration, bool loop)
+{
+    pbd_rig_header* h = rig_header(rig);
+    if (!rig_ok(rig))
+        return PBD_INVALID;
+    uint32_t ordinal = h->counts[PBD_RIG_CLIPS];
+    if (id != 0 && rig_id_used(rig, id))
+    {
+        rig_fail(rig, PBD_ERROR_DUPLICATE_ID, PBD_KIND_CLIP, ordinal);
+        return PBD_INVALID;
+    }
+    if (duration <= 0.f)
+    {
+        rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_CLIP, ordinal);
+        return PBD_INVALID;
+    }
+    if (ordinal >= h->capacities[PBD_RIG_CLIPS])
+    {
+        rig_fail(rig, PBD_ERROR_CAPACITY, PBD_KIND_CLIP, ordinal);
+        return PBD_INVALID;
+    }
+    h->counts[PBD_RIG_CLIPS] = ordinal + 1;
+    pbd_clip* clips = rig_array(rig, PBD_RIG_CLIPS);
+    clips[ordinal] = (pbd_clip){.id = id, .duration = duration, .loop = loop ? 1u : 0u,
+                                .first_channel = h->counts[PBD_RIG_CHANNELS], .num_channels = 0};
+    return ordinal;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+uint32_t pbd_rig_add_channel(pbd_rig* rig, uint32_t particle, const pbd_key* keys, uint32_t num_keys)
+{
+    pbd_rig_header* h = rig_header(rig);
+    if (!rig_ok(rig))
+        return PBD_INVALID;
+    uint32_t ordinal = h->counts[PBD_RIG_CHANNELS];
+    if (h->counts[PBD_RIG_CLIPS] == 0)
+    {
+        rig_fail(rig, PBD_ERROR_INDEX, PBD_KIND_CHANNEL, ordinal);
+        return PBD_INVALID;
+    }
+    const pbd_pose_constraint* poses = rig_array_const(rig, PBD_RIG_POSE);
+    uint32_t pose = PBD_INVALID;
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_POSE]; ++i)
+        if (poses[i].particle == particle)
+        {
+            pose = i;
+            break;
+        }
+    if (pose == PBD_INVALID)
+    {
+        rig_fail(rig, PBD_ERROR_INDEX, PBD_KIND_CHANNEL, ordinal);
+        return PBD_INVALID;
+    }
+    const pbd_clip* clip = &((const pbd_clip*)rig_array_const(rig, PBD_RIG_CLIPS))[h->counts[PBD_RIG_CLIPS] - 1];
+    if (num_keys == 0)
+    {
+        rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_CHANNEL, ordinal);
+        return PBD_INVALID;
+    }
+    for (uint32_t i = 0; i + 1 < num_keys; ++i)
+        if (keys[i + 1].time <= keys[i].time)
+        {
+            rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_CHANNEL, ordinal);
+            return PBD_INVALID;
+        }
+    for (uint32_t i = 0; i < num_keys; ++i)
+        if (keys[i].time < 0.f || keys[i].time > clip->duration)
+        {
+            rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_CHANNEL, ordinal);
+            return PBD_INVALID;
+        }
+    if (ordinal >= h->capacities[PBD_RIG_CHANNELS] || h->counts[PBD_RIG_KEYS] + num_keys > h->capacities[PBD_RIG_KEYS])
+    {
+        rig_fail(rig, PBD_ERROR_CAPACITY, PBD_KIND_CHANNEL, ordinal);
+        return PBD_INVALID;
+    }
+    h->counts[PBD_RIG_CHANNELS] = ordinal + 1;
+    pbd_channel* chs = rig_array(rig, PBD_RIG_CHANNELS);
+    chs[ordinal] = (pbd_channel){.pose = pose, .first_key = h->counts[PBD_RIG_KEYS], .num_keys = num_keys};
+    pbd_key* ks = rig_array(rig, PBD_RIG_KEYS);
+    for (uint32_t i = 0; i < num_keys; ++i)
+        ks[h->counts[PBD_RIG_KEYS] + i] = keys[i];
+    h->counts[PBD_RIG_KEYS] += num_keys;
+    pbd_clip* clips = rig_array(rig, PBD_RIG_CLIPS);
+    clips[h->counts[PBD_RIG_CLIPS] - 1].num_channels++;
+    return ordinal;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
 pbd_error pbd_rig_error(const pbd_rig* rig)
 {
     const pbd_rig_header* h = rig_header_const(rig);
@@ -651,6 +738,10 @@ uint32_t pbd_rig_find(const pbd_rig* rig, uint32_t id)
     const pbd_motor_constraint* motors = rig_array_const(rig, PBD_RIG_MOTOR);
     for (uint32_t i = 0; i < h->counts[PBD_RIG_MOTOR]; ++i)
         if (motors[i].id == id)
+            return i;
+    const pbd_clip* clips = rig_array_const(rig, PBD_RIG_CLIPS);
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_CLIPS]; ++i)
+        if (clips[i].id == id)
             return i;
     return PBD_INVALID;
 }
@@ -1214,5 +1305,52 @@ void pbd_skin_evaluate(const pbd_rig* rig, const pbd_instance* instance, pbd_vec
         if (len > PBD_EPSILON)
             p = vec2_add(p, vec2_scale(vec2_skew(ab), atts[i].offset / len));
         points[n + i] = p;
+    }
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+static float catmull_rom_f(float p0, float p1, float p2, float p3, float u)
+{
+    float u2 = u * u;
+    float u3 = u2 * u;
+    return 0.5f * (2.f * p1 + (-p0 + p2) * u + (2.f * p0 - 5.f * p1 + 4.f * p2 - p3) * u2 + (-p0 + 3.f * p1 - 3.f * p2 + p3) * u3);
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+static pbd_vec2 sample_channel(const pbd_key* keys, uint32_t n, float t)
+{
+    if (n == 1)
+        return keys[0].value;
+    uint32_t i = 0;
+    while (i + 1 < n && t > keys[i + 1].time)
+        ++i;
+    float u = (t - keys[i].time) / (keys[i + 1].time - keys[i].time);
+    u = float_clamp(u, 0.f, 1.f);
+    if (n == 2)
+        return vec2_lerp(keys[i].value, keys[i + 1].value, u);
+    pbd_vec2 p0 = keys[i > 0 ? i - 1 : 0].value;
+    pbd_vec2 p1 = keys[i].value;
+    pbd_vec2 p2 = keys[i + 1].value;
+    pbd_vec2 p3 = keys[i + 2 < n ? i + 2 : n - 1].value;
+    return (pbd_vec2){catmull_rom_f(p0.x, p1.x, p2.x, p3.x, u), catmull_rom_f(p0.y, p1.y, p2.y, p3.y, u)};
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+void pbd_clip_sample(const pbd_rig* rig, uint32_t clip, float time, float weight, pbd_instance* instance)
+{
+    const pbd_rig_header* h = rig_header_const(rig);
+    assert(clip < h->counts[PBD_RIG_CLIPS]);
+    const pbd_clip* clips = rig_array_const(rig, PBD_RIG_CLIPS);
+    const pbd_clip* c = &clips[clip];
+    float t = c->loop ? fmodf(time, c->duration) : float_clamp(time, 0.f, c->duration);
+
+    const pbd_channel* chs = rig_array_const(rig, PBD_RIG_CHANNELS);
+    const pbd_key* keys = rig_array_const(rig, PBD_RIG_KEYS);
+    pbd_vec2* tgt = inst_array(instance, h, PBD_INST_POSE_TARGET);
+    for (uint32_t i = 0; i < c->num_channels; ++i)
+    {
+        const pbd_channel* ch = &chs[c->first_channel + i];
+        pbd_vec2 sampled = sample_channel(&keys[ch->first_key], ch->num_keys, t);
+        tgt[ch->pose] = vec2_lerp(tgt[ch->pose], sampled, weight);
     }
 }
