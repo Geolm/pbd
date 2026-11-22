@@ -6,6 +6,9 @@
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
+#define PBD_VERSION "0.1.0"
+
+//-----------------------------------------------------------------------------
 #define PBD_VEC2_PI            (3.14159265f)
 #define PBD_VEC2_PI_2          (1.57079632f)
 #define PBD_VEC2_PI_4          (0.78539816f)
@@ -129,20 +132,6 @@ static inline float pbd_vec2_angle_between(pbd_vec2 a, pbd_vec2 b)
 {
     return atan2f(pbd_vec2_cross(a, b), pbd_vec2_dot(a, b));
 }
-
-#ifdef __cplusplus
-
-static inline void operator+= (pbd_vec2& a, pbd_vec2 b) {a = pbd_vec2_add(a, b);}
-static inline void operator-= (pbd_vec2& a, pbd_vec2 b) {a = pbd_vec2_sub(a, b);}
-static inline void operator*= (pbd_vec2& a, pbd_vec2 b) {a = pbd_vec2_mul(a, b);}
-static inline void operator*= (pbd_vec2& a, float scale) {a = pbd_vec2_scale(a, scale);}
-static inline pbd_vec2 operator+ (pbd_vec2 a, pbd_vec2 b) {return pbd_vec2_add(a, b);}
-static inline pbd_vec2 operator- (pbd_vec2 a, pbd_vec2 b) {return pbd_vec2_sub(a, b);}
-static inline pbd_vec2 operator* (pbd_vec2 a, pbd_vec2 b) {return pbd_vec2_mul(a, b);}
-static inline pbd_vec2 operator* (pbd_vec2 a, float scale) {return pbd_vec2_scale(a, scale);}
-static inline bool operator!= (pbd_vec2 a, pbd_vec2 b) {return !pbd_vec2_equal(a, b);}
-
-#endif // __cplusplus
 
 //-----------------------------------------------------------------------------------------------------------------------------
 // Position-based dynamics

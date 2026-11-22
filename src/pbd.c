@@ -61,9 +61,25 @@ void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, 
             return;
 
         float angle = atan2f(pbd_vec2_cross(v0, v2), pbd_vec2_dot(v0, v2));
-        float target_angle = float_clamp(angle, c->min_angle, c->max_angle);
+        float target_angle = angle;
+        if (angle < c->min_angle || angle > c->max_angle)
+        {
+            // out of range: pick the bound reached by the shortest rotation, so a
+            // range straddling the +-pi seam (e.g. [-3, 3]) doesn't swing the long way
+            float ccw_to_min = c->min_angle - angle;
+            if (ccw_to_min < 0.f)
+                ccw_to_min += 2.f * PBD_VEC2_PI;
+            float cw_to_max = angle - c->max_angle;
+            if (cw_to_max < 0.f)
+                cw_to_max += 2.f * PBD_VEC2_PI;
+            target_angle = (ccw_to_min <= cw_to_max) ? c->min_angle : c->max_angle;
+        }
         float delta_angle = target_angle - angle;
-        if (fabsf(delta_angle) < PBD_EPSILON) 
+        if (delta_angle > PBD_VEC2_PI)
+            delta_angle -= 2.f * PBD_VEC2_PI;
+        else if (delta_angle < -PBD_VEC2_PI)
+            delta_angle += 2.f * PBD_VEC2_PI;
+        if (fabsf(delta_angle) < PBD_EPSILON)
             return;
 
         delta_angle *= c->stiffness;
@@ -128,13 +144,18 @@ void solve_ik_constraint(const ik_constraint* c, pbd_particle* particles, uint32
 
     // hard constraint: p1 is placed directly, inv_mass is ignored (the limb relies on this,
     // p0/p2 being the only pinned particles and p1 the only free one).
-    // don't move the particle if there is no solution (p2 is too far away for example).
     // h must be > 0: with p0 == p2 and equal radii s is exactly 0, and .5f / h would be NaN.
     if (h > PBD_EPSILON && s >= 0.f)
     {
         p1->position = pbd_vec2_add(pbd_vec2_scale(p, w), pbd_vec2_scale(pbd_vec2_skew(p), float_sign(c->direction) * sqrtf(s)));
         p1->position = pbd_vec2_scale(p1->position, .5f / h);
         p1->position = pbd_vec2_add(p0->position, p1->position);
+    }
+    else if (h > PBD_EPSILON)
+    {
+        // unreachable (p2 too far or too close): straighten the limb toward the target,
+        // p1 at radius0 from p0 along p0 -> p2
+        p1->position = pbd_vec2_add(p0->position, pbd_vec2_scale(p, c->radius0 / sqrtf(h)));
     }
 }
 
@@ -167,9 +188,10 @@ void solve_elbow_constraint(const elbow_constraint* c, pbd_particle* particles, 
     // hard constraint of elbow
     if (cross * c->rest_winding < 0.f)
     {
-        // project to straight configuration (cross == 0)
-        float theta = atan2f(cross, dot);   // (-π, π)
-        corr = -theta;
+        // folded to the wrong side: straighten (arms anti-parallel) instead of
+        // collapsing them onto the same ray (theta = 0)
+        float theta = atan2f(cross, dot);   // (-pi, pi)
+        corr = -c->rest_winding * PBD_VEC2_PI - theta;
     }
     else
     {
