@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
-#define PBD_VERSION "0.4.0"
+#define PBD_VERSION "0.5.0"
 
 // sentinel returned by the builder and lookup functions on failure / miss
 #define PBD_INVALID (UINT32_MAX)
@@ -15,6 +15,7 @@ typedef struct pbd_particle { pbd_vec2 position; float inv_mass; } pbd_particle;
 typedef struct pbd_transform { pbd_vec2 position; float rotation; } pbd_transform;     // instancing placement
 typedef struct pbd_frame { pbd_vec2 position, forward; } pbd_frame;                   // root frame, forward normalized
 typedef struct pbd_key { float time; pbd_vec2 value; } pbd_key;                       // root-local value, like the rest pose
+typedef struct pbd_footfall { uint32_t leg; pbd_vec2 position; } pbd_footfall;       // emitted on landing
 
 typedef enum pbd_error_code { PBD_OK, PBD_ERROR_CAPACITY, PBD_ERROR_INDEX, PBD_ERROR_DUPLICATE_ID, PBD_ERROR_VALUE } pbd_error_code;
 typedef enum pbd_kind { PBD_KIND_PARTICLE, PBD_KIND_DISTANCE, PBD_KIND_ANGLE, PBD_KIND_ELBOW, PBD_KIND_IK, PBD_KIND_POSE,
@@ -57,6 +58,7 @@ uint32_t pbd_rig_add_motor(pbd_rig* rig, uint32_t id, uint32_t p0, uint32_t p1, 
 uint32_t pbd_rig_add_slider(pbd_rig* rig, uint32_t p0, uint32_t p1, uint32_t p2, float min, float max);      // keeps p2 on the p0->p1 line at t in [min, max]
 uint32_t pbd_rig_add_clip(pbd_rig* rig, uint32_t id, float duration, bool loop);
 uint32_t pbd_rig_add_channel(pbd_rig* rig, uint32_t particle, const pbd_key* keys, uint32_t num_keys);      // to the last added clip, keys are copied
+uint32_t pbd_rig_add_leg(pbd_rig* rig, uint32_t hip, uint32_t knee, uint32_t foot, float threshold, float duration, uint32_t group);
 pbd_error pbd_rig_error(const pbd_rig* rig);    // {code, kind, ordinal} of the first failed call, code PBD_OK if none
 
 //-----------------------------------------------------------------------------
@@ -89,6 +91,14 @@ void     pbd_instance_set_stiffness(const pbd_rig* rig, pbd_instance* instance, 
 // samples a clip's channels into the instance's pose targets: target = lerp(target, sampled, weight),
 // so layering order is call order (crossfade A -> B: sample A at weight 1, then B at weight s)
 void     pbd_clip_sample(const pbd_rig* rig, uint32_t clip, float time, float weight, pbd_instance* instance);
+
+// Advances the gait (pipeline step 4, before solve): keeps feet planted until their ideal position
+// drifts past the leg's threshold, then steps them to a target predicted ahead of the root motion
+// (ideal + root velocity * duration). Legs share a group: any leg past its threshold steps all legs
+// of the group, and one group steps at a time. The gait owns the foot's inv_mass (0 planted or
+// stepping, rest mass while the game raises the foot's pose stiffness) and writes the stepping
+// foot's position. Returns the number of footfalls written to events.
+uint32_t pbd_gait_update(const pbd_rig* rig, pbd_instance* instance, float dt, pbd_footfall* events, uint32_t max_events);
 
 // optional hook called at the start of each iteration, before the constraints
 // (so bone lengths and limits keep the last word); user code must respect inv_mass

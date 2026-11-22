@@ -141,7 +141,10 @@ enum
     PBD_INST_POSE_STIFF,    // current (game-settable) pose stiffness
     PBD_INST_MOTOR_TARGET,
     PBD_INST_MOTOR_CURRENT,
-    PBD_INST_PREV_ROOT,     // pbd_frame at the end of the last solve
+    PBD_INST_PREV_ROOT,     // pbd_frame at the start of the last solve
+    PBD_INST_LEG_PROGRESS,  // -1: planted, [0, 1]: stepping
+    PBD_INST_LEG_START,     // foot position when the step started
+    PBD_INST_LEG_TARGET,    // predicted landing position
     PBD_INST_COUNT
 };
 
@@ -169,6 +172,7 @@ static const uint32_t inst_elem_size[PBD_INST_COUNT] =
 {
     sizeof(pbd_particle), sizeof(pbd_vec2), sizeof(pbd_vec2), sizeof(pbd_vec2), sizeof(pbd_vec2),
     sizeof(float), sizeof(float), sizeof(float), sizeof(pbd_frame),
+    sizeof(float), sizeof(pbd_vec2), sizeof(pbd_vec2),
 };
 
 //-----------------------------------------------------------------------------------------------------------------------------
@@ -187,6 +191,10 @@ static uint32_t inst_count(const pbd_rig_header* h, uint32_t kind)
         case PBD_INST_MOTOR_TARGET:
         case PBD_INST_MOTOR_CURRENT:
             return h->counts[PBD_RIG_MOTOR];
+        case PBD_INST_LEG_PROGRESS:
+        case PBD_INST_LEG_START:
+        case PBD_INST_LEG_TARGET:
+            return h->counts[PBD_RIG_LEGS];
         default:
             return 1;
     }
@@ -698,6 +706,35 @@ uint32_t pbd_rig_add_channel(pbd_rig* rig, uint32_t particle, const pbd_key* key
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
+uint32_t pbd_rig_add_leg(pbd_rig* rig, uint32_t hip, uint32_t knee, uint32_t foot, float threshold, float duration, uint32_t group)
+{
+    pbd_rig_header* h = rig_header(rig);
+    if (!rig_ok(rig))
+        return PBD_INVALID;
+    uint32_t ordinal = h->counts[PBD_RIG_LEGS];
+    if (hip >= h->counts[PBD_RIG_PARTICLES] || knee >= h->counts[PBD_RIG_PARTICLES] || foot >= h->counts[PBD_RIG_PARTICLES])
+    {
+        rig_fail(rig, PBD_ERROR_INDEX, PBD_KIND_LEG, ordinal);
+        return PBD_INVALID;
+    }
+    if (threshold < 0.f || duration <= 0.f)
+    {
+        rig_fail(rig, PBD_ERROR_VALUE, PBD_KIND_LEG, ordinal);
+        return PBD_INVALID;
+    }
+    if (ordinal >= h->capacities[PBD_RIG_LEGS])
+    {
+        rig_fail(rig, PBD_ERROR_CAPACITY, PBD_KIND_LEG, ordinal);
+        return PBD_INVALID;
+    }
+    h->counts[PBD_RIG_LEGS] = ordinal + 1;
+    pbd_leg* legs = rig_array(rig, PBD_RIG_LEGS);
+    legs[ordinal] = (pbd_leg){.hip = hip, .knee = knee, .foot = foot, .threshold = threshold, .duration = duration, .group = group};
+    layout_rig(h);
+    return ordinal;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
 pbd_error pbd_rig_error(const pbd_rig* rig)
 {
     const pbd_rig_header* h = rig_header_const(rig);
@@ -1109,6 +1146,10 @@ pbd_instance* pbd_instance_init(const pbd_rig* rig, pbd_transform transform, voi
         mtgt[i] = atan2f(vec2_cross(v0, v2), vec2_dot(v0, v2));
         mcur[i] = mtgt[i];
     }
+
+    float* progress = inst_array(buffer, h, PBD_INST_LEG_PROGRESS);
+    for (uint32_t i = 0; i < h->counts[PBD_RIG_LEGS]; ++i)
+        progress[i] = -1.f;
     return buffer;
 }
 
@@ -1180,6 +1221,7 @@ void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pb
         return;
 
     pbd_particle* parts = inst_array(instance, h, PBD_INST_PARTICLES);
+    ((pbd_frame*)inst_array(instance, h, PBD_INST_PREV_ROOT))[0] = frame_of(h, parts);
     pbd_vec2* prev = inst_array(instance, h, PBD_INST_PREV_POS);
     pbd_vec2* driver = inst_array(instance, h, PBD_INST_DRIVER_POS);
     const float* radii = rig_array_const(rig, PBD_RIG_RADII);
@@ -1277,7 +1319,6 @@ void pbd_instance_solve(const pbd_rig* rig, pbd_instance* instance, float dt, pb
         prev[i] = parts[i].position;
     for (uint32_t i = 0; i < np; ++i)
         ptgt[i] = tgt[i];
-    ((pbd_frame*)inst_array(instance, h, PBD_INST_PREV_ROOT))[0] = frame_of(h, parts);
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
@@ -1353,4 +1394,91 @@ void pbd_clip_sample(const pbd_rig* rig, uint32_t clip, float time, float weight
         pbd_vec2 sampled = sample_channel(&keys[ch->first_key], ch->num_keys, t);
         tgt[ch->pose] = vec2_lerp(tgt[ch->pose], sampled, weight);
     }
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+static bool foot_released(const pbd_rig_header* h, const pbd_pose_constraint* poses, const float* stiff, uint32_t foot)
+{
+    for (uint32_t p = 0; p < h->counts[PBD_RIG_POSE]; ++p)
+        if (poses[p].particle == foot && stiff[p] > 0.f)
+            return true;
+    return false;
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+uint32_t pbd_gait_update(const pbd_rig* rig, pbd_instance* instance, float dt, pbd_footfall* events, uint32_t max_events)
+{
+    const pbd_rig_header* h = rig_header_const(rig);
+    uint32_t nlegs = h->counts[PBD_RIG_LEGS];
+    if (nlegs == 0 || h->root_particle == PBD_INVALID || dt <= 0.f)
+        return 0;
+
+    pbd_particle* parts = inst_array(instance, h, PBD_INST_PARTICLES);
+    const pbd_rig_particle* rparts = rig_array_const(rig, PBD_RIG_PARTICLES);
+    const pbd_leg* legs = rig_array_const(rig, PBD_RIG_LEGS);
+    const pbd_pose_constraint* poses = rig_array_const(rig, PBD_RIG_POSE);
+    const float* stiff = inst_array_const(instance, h, PBD_INST_POSE_STIFF);
+    float* progress = inst_array(instance, h, PBD_INST_LEG_PROGRESS);
+    pbd_vec2* start = inst_array(instance, h, PBD_INST_LEG_START);
+    pbd_vec2* target = inst_array(instance, h, PBD_INST_LEG_TARGET);
+
+    pbd_frame root = frame_of(h, parts);
+    const pbd_frame* prev_root = inst_array_const(instance, h, PBD_INST_PREV_ROOT);
+    pbd_vec2 vel = vec2_scale(vec2_sub(root.position, prev_root->position), 1.f / dt);
+    pbd_vec2 root_rest = rparts[h->root_particle].rest_position;
+    float ca = root.forward.x;
+    float sa = root.forward.y;
+    uint32_t emitted = 0;
+
+    for (uint32_t i = 0; i < nlegs; ++i)
+    {
+        pbd_particle* foot = &parts[legs[i].foot];
+
+        if (foot_released(h, poses, stiff, legs[i].foot))
+        {
+            foot->inv_mass = rparts[legs[i].foot].inv_mass;
+            progress[i] = -1.f;
+            continue;
+        }
+
+        if (progress[i] >= 0.f)
+        {
+            progress[i] += dt / legs[i].duration;
+            if (progress[i] >= 1.f)
+            {
+                progress[i] = -1.f;
+                foot->position = target[i];
+                if (emitted < max_events)
+                    events[emitted++] = (pbd_footfall){.leg = i, .position = target[i]};
+            }
+            else
+                foot->position = vec2_lerp(start[i], target[i], progress[i]);
+            foot->inv_mass = 0.f;
+            continue;
+        }
+
+        foot->inv_mass = 0.f;
+        pbd_vec2 offset = vec2_sub(rparts[legs[i].foot].rest_position, root_rest);
+        pbd_vec2 ideal = {root.position.x + offset.x * ca - offset.y * sa, root.position.y + offset.x * sa + offset.y * ca};
+        if (vec2_distance(foot->position, ideal) <= legs[i].threshold)
+            continue;
+
+        bool deferred = false;
+        for (uint32_t j = 0; j < nlegs && !deferred; ++j)
+            deferred = progress[j] >= 0.f;
+        if (deferred)
+            continue;
+
+        for (uint32_t k = 0; k < nlegs; ++k)
+        {
+            if (legs[k].group != legs[i].group || progress[k] >= 0.f || foot_released(h, poses, stiff, legs[k].foot))
+                continue;
+            start[k] = parts[legs[k].foot].position;
+            pbd_vec2 off = vec2_sub(rparts[legs[k].foot].rest_position, root_rest);
+            pbd_vec2 idl = {root.position.x + off.x * ca - off.y * sa, root.position.y + off.x * sa + off.y * ca};
+            target[k] = vec2_add(idl, vec2_scale(vel, legs[k].duration));
+            progress[k] = 0.f;
+        }
+    }
+    return emitted;
 }

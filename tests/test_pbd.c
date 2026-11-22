@@ -1429,6 +1429,207 @@ TEST rig_find_resolves_attachments(void)
     PASS();
 }
 
+//-----------------------------------------------------------------------------
+// gait
+
+// constraint-free rig, so only the gait moves anything: root (0) at the origin facing +x,
+// forward (1) at (10, 0); leg 0 hip/knee/foot at (0, 6)/(0, 9)/(0, 12), leg 1 mirrored
+// below. feet are authored with pose stiffness 0, so the gait owns them
+static pbd_rig* gait_rig(float duration)
+{
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 8, .pose = 2, .legs = 2});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 6.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 9.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, 12.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, -6.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, -9.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(0.f, -12.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    pbd_rig_set_solver(rig, 1, 0.f);
+    pbd_rig_add_pose(rig, 4, 0.f);
+    pbd_rig_add_pose(rig, 7, 0.f);
+    pbd_rig_add_leg(rig, 2, 3, 4, 10.f, duration, 0);
+    pbd_rig_add_leg(rig, 5, 6, 7, 10.f, duration, 1);
+    return rig;
+}
+
+TEST gait_planted_foot_holds_below_threshold(void)
+{
+    pbd_rig* rig = gait_rig(0.1f);
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    pbd_footfall events[8];
+    float dt = 1.f / 60.f;
+
+    // the root creeps +5 then +4: foot 0's ideal drifts 5 and 9 units, both under the 10 threshold
+    parts[0].position.x += 5.f;
+    ASSERTm("no event below threshold", pbd_gait_update(rig, inst, dt, events, 8) == 0);
+    pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    parts[0].position.x += 4.f;
+    ASSERTm("no event below threshold", pbd_gait_update(rig, inst, dt, events, 8) == 0);
+    pbd_instance_solve(rig, inst, dt, NULL, NULL);
+
+    ASSERTm("foot stays where it was planted", vsimilar(parts[4].position, vset(0.f, 12.f), 1e-6f));
+    ASSERTm("foot stays pinned", parts[4].inv_mass == 0.f);
+    PASS();
+}
+
+TEST gait_steps_ahead_of_rest_at_constant_speed(void)
+{
+    // dt/duration = 0.25 is exact in binary, so the step timeline is frame-exact
+    pbd_rig* rig = gait_rig(1.0f);
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    pbd_footfall events[8];
+    uint32_t total_events = 0;
+    float dt = 0.25f;
+
+    // the root walks +2 per frame (8 u/s); foot 0's ideal drifts 2 per frame and crosses the
+    // threshold at frame 6, when the ideal is at (12, 12) and the target is (12 + 8*1, 12)
+    for (uint32_t frame = 0; frame < 12; ++frame)
+    {
+        parts[0].position.x += 2.f;
+        parts[1].position.x += 2.f;    // keep the forward marker rigid with the root
+        total_events += pbd_gait_update(rig, inst, dt, events, 8);
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    }
+
+    ASSERTm("one footfall per step", total_events == 1);
+    ASSERTm("footfall carries the landing point", events[0].leg == 0 && vsimilar(events[0].position, vset(20.f, 12.f), 1e-6f));
+    ASSERTm("foot lands ahead of its rest position", vsimilar(parts[4].position, vset(20.f, 12.f), 1e-6f));
+    ASSERTm("foot is pinned after landing", parts[4].inv_mass == 0.f);
+    PASS();
+}
+
+TEST gait_groups_alternate_one_at_a_time(void)
+{
+    // dt/duration = 0.25 is exact in binary, so the step timeline is frame-exact
+    pbd_rig* rig = gait_rig(1.0f);
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    pbd_footfall events[8];
+    pbd_footfall all_events[8];
+    uint32_t total_events = 0;
+    float dt = 0.25f;
+
+    // both feet drift in lockstep, but group 1 must wait while group 0 is mid-step
+    for (uint32_t frame = 0; frame < 14; ++frame)
+    {
+        parts[0].position.x += 2.f;
+        parts[1].position.x += 2.f;    // keep the forward marker rigid with the root
+        uint32_t n = pbd_gait_update(rig, inst, dt, events, 8);
+        for (uint32_t e = 0; e < n; ++e)
+            all_events[total_events++] = events[e];
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+        if (frame < 10)
+            ASSERTm("deferred group's foot stays planted", vsimilar(parts[7].position, vset(0.f, -12.f), 1e-6f));
+    }
+
+    // group 0 lands at (20, 12) on frame 10, then group 1 steps to (28, -12) and lands on frame 14
+    ASSERTm("one event per group's step", total_events == 2);
+    ASSERTm("group 0 lands first", all_events[0].leg == 0 && vsimilar(all_events[0].position, vset(20.f, 12.f), 1e-6f));
+    ASSERTm("group 1 lands second", all_events[1].leg == 1 && vsimilar(all_events[1].position, vset(28.f, -12.f), 1e-6f));
+    ASSERTm("both feet pinned at the end", parts[4].inv_mass == 0.f && parts[7].inv_mass == 0.f);
+    PASS();
+}
+
+TEST gait_releases_animated_foot_and_replants(void)
+{
+    pbd_rig* rig = gait_rig(0.1f);
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    pbd_footfall events[8];
+    uint32_t leg0_events = 0, leg1_events = 0;
+    float dt = 1.f / 60.f;
+
+    // the game animates foot 0 through its pose target (60 units above the body) while the
+    // body walks +2 per frame: the gait releases foot 0 and the other leg keeps stepping
+    for (uint32_t frame = 0; frame < 20; ++frame)
+    {
+        parts[0].position.x += 2.f;
+        parts[1].position.x += 2.f;
+        pbd_instance_set_target(rig, inst, 4, vset(parts[0].position.x, 60.f));
+        pbd_instance_set_stiffness(rig, inst, 4, 0.6f);
+        uint32_t n = pbd_gait_update(rig, inst, dt, events, 8);
+        for (uint32_t e = 0; e < n; ++e)
+            if (events[e].leg == 0)
+                leg0_events++;
+            else
+                leg1_events++;
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    }
+
+    ASSERTm("released foot keeps its rest mass", parts[4].inv_mass == 1.f);
+    ASSERTm("pose target pulls the released foot up", parts[4].position.y > 30.f);
+    ASSERTm("the other leg stepped while foot 0 was released", leg1_events >= 1);
+
+    // stiffness back to 0: the gait plants foot 0 where it stands, then steps it back to the
+    // ideal (the root has stopped, so the velocity decays to 0 and the last target is the ideal)
+    pbd_instance_set_stiffness(rig, inst, 4, 0.f);
+    for (uint32_t frame = 0; frame < 30; ++frame)
+    {
+        uint32_t n = pbd_gait_update(rig, inst, dt, events, 8);
+        for (uint32_t e = 0; e < n; ++e)
+            if (events[e].leg == 0)
+                leg0_events++;
+            else
+                leg1_events++;
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    }
+
+    ASSERTm("foot is pinned again", parts[4].inv_mass == 0.f);
+    ASSERTm("one footfall for the return step", leg0_events == 1);
+    ASSERTm("foot returns to its ideal", vsimilar(parts[4].position, vset(parts[0].position.x, 12.f), 0.5f));
+    PASS();
+}
+
+TEST rig_leg_errors(void)
+{
+    // foot out of range
+    pbd_rig* rig = build_rig((pbd_rig_capacity){.particles = 3, .legs = 1});
+    pbd_rig_add_particle(rig, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig, 0, vset(20.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig, 0, 1);
+    ASSERT(pbd_rig_add_leg(rig, 0, 1, 5, 10.f, 0.1f, 0) == PBD_INVALID);
+    pbd_error e = pbd_rig_error(rig);
+    ASSERTm("index error", e.code == PBD_ERROR_INDEX && e.kind == PBD_KIND_LEG && e.ordinal == 0);
+
+    // negative threshold
+    pbd_rig* rig2 = build_rig((pbd_rig_capacity){.particles = 3, .legs = 1});
+    pbd_rig_add_particle(rig2, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig2, 0, vset(20.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig2, 0, 1);
+    ASSERT(pbd_rig_add_leg(rig2, 0, 1, 2, -1.f, 0.1f, 0) == PBD_INVALID);
+    e = pbd_rig_error(rig2);
+    ASSERTm("negative threshold", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_LEG && e.ordinal == 0);
+
+    // zero duration
+    pbd_rig* rig3 = build_rig((pbd_rig_capacity){.particles = 3, .legs = 1});
+    pbd_rig_add_particle(rig3, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig3, 0, vset(20.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig3, 0, 1);
+    ASSERT(pbd_rig_add_leg(rig3, 0, 1, 2, 10.f, 0.f, 0) == PBD_INVALID);
+    e = pbd_rig_error(rig3);
+    ASSERTm("zero duration", e.code == PBD_ERROR_VALUE && e.kind == PBD_KIND_LEG && e.ordinal == 0);
+
+    // capacity
+    pbd_rig* rig4 = build_rig((pbd_rig_capacity){.particles = 3, .legs = 1});
+    pbd_rig_add_particle(rig4, 0, vset(0.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig4, 0, vset(10.f, 0.f), 1.f, 0.f);
+    pbd_rig_add_particle(rig4, 0, vset(20.f, 0.f), 1.f, 0.f);
+    pbd_rig_set_root(rig4, 0, 1);
+    ASSERT(pbd_rig_add_leg(rig4, 0, 1, 2, 10.f, 0.1f, 0) == 0);
+    ASSERT(pbd_rig_add_leg(rig4, 0, 1, 2, 10.f, 0.1f, 0) == PBD_INVALID);
+    e = pbd_rig_error(rig4);
+    ASSERTm("capacity error", e.code == PBD_ERROR_CAPACITY && e.kind == PBD_KIND_LEG && e.ordinal == 1);
+    PASS();
+}
+
 SUITE(pbd_suite)
 {
     RUN_TEST(rig_distance_max_violated);
@@ -1489,4 +1690,9 @@ SUITE(pbd_suite)
     RUN_TEST(skin_attachment_coincident_bone_no_nan);
     RUN_TEST(rig_attachment_errors);
     RUN_TEST(rig_find_resolves_attachments);
+    RUN_TEST(gait_planted_foot_holds_below_threshold);
+    RUN_TEST(gait_steps_ahead_of_rest_at_constant_speed);
+    RUN_TEST(gait_groups_alternate_one_at_a_time);
+    RUN_TEST(gait_releases_animated_foot_and_replants);
+    RUN_TEST(rig_leg_errors);
 }
