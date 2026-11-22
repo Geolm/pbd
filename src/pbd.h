@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
-#define PBD_VERSION "0.5.0"
+#define PBD_VERSION "0.5.1"
 
 // sentinel returned by the builder and lookup functions on failure / miss
 #define PBD_INVALID (UINT32_MAX)

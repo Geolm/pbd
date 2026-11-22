@@ -1630,6 +1630,186 @@ TEST rig_leg_errors(void)
     PASS();
 }
 
+//-----------------------------------------------------------------------------
+// lizard (plan milestone 6: the reference creature built and driven end-to-end)
+
+// rest pose in rig-local space: shoulder (root) at the origin, facing +x (neck); left is +y
+#define LIZARD_BODY_COUNT (11)
+enum { HEAD, NECK, SHOULDER, SPINE, PELVIS, TAIL_TIP = LIZARD_BODY_COUNT - 1 };
+static const float lizard_body_x[LIZARD_BODY_COUNT] = {40.f, 20.f, 0.f, -20.f, -40.f, -55.f, -70.f, -85.f, -100.f, -115.f, -130.f};
+static const float lizard_body_radius[LIZARD_BODY_COUNT] = {9.f, 7.f, 10.f, 11.f, 10.f, 7.f, 6.f, 5.f, 4.f, 3.f, 2.f};
+
+static void lizard_add_leg(pbd_rig* rig, const uint32_t* body, uint32_t girdle, uint32_t foot_id, float side, float knee_dx, uint32_t group)
+{
+    pbd_vec2 front_pos = vset(lizard_body_x[girdle - 1], 0.f);
+    pbd_vec2 hip_pos = vset(lizard_body_x[girdle], 8.f * side);
+    pbd_vec2 knee_pos = vset(lizard_body_x[girdle] + knee_dx, 20.f * side);
+    pbd_vec2 foot_pos = vset(lizard_body_x[girdle], 30.f * side);
+
+    uint32_t hip = pbd_rig_add_particle(rig, 0, hip_pos, 1.f, 3.f);
+    uint32_t knee = pbd_rig_add_particle(rig, 0, knee_pos, 1.f, 2.f);
+    uint32_t foot = pbd_rig_add_particle(rig, foot_id, foot_pos, 1.f, 3.f);
+
+    // the hip is tied to two body particles, so it turns with the girdle
+    pbd_rig_add_distance(rig, hip, body[girdle], 8.f, 8.f, 1.f);
+    pbd_rig_add_distance(rig, hip, body[girdle - 1], vdist(hip_pos, front_pos), vdist(hip_pos, front_pos), 1.f);
+
+    pbd_rig_add_ik(rig, hip, knee, foot, vdist(hip_pos, knee_pos), vdist(knee_pos, foot_pos), (side * knee_dx > 0.f) ? 1.f : -1.f);
+    pbd_rig_add_pose(rig, foot, 0.f);    // feet are authored with stiffness 0: the gait owns them
+    pbd_rig_add_leg(rig, hip, knee, foot, 10.f, 0.15f, group);
+}
+
+static pbd_rig* build_lizard(void)
+{
+    pbd_rig_capacity capacity =
+    {
+        .particles = 23, .distance = 18, .angle = 9, .ik = 4, .pose = 6, .legs = 4,
+        .attachments = 4, .clips = 3, .channels = 3, .keys = 10,
+    };
+    pbd_rig* rig = build_rig(capacity);
+
+    uint32_t body[LIZARD_BODY_COUNT];
+    for (uint32_t i = 0; i < LIZARD_BODY_COUNT; ++i)
+    {
+        uint32_t id = (i == HEAD) ? pbd_id("head") : (i == TAIL_TIP) ? pbd_id("tail_tip") : 0;
+        body[i] = pbd_rig_add_particle(rig, id, vset(lizard_body_x[i], 0.f), 1.f, lizard_body_radius[i]);
+    }
+    pbd_rig_set_root(rig, body[SHOULDER], body[NECK]);
+    pbd_rig_set_solver(rig, 4, 4.f);    // 4 iterations, one substep per 4 units of driver motion
+
+    // rigid spine; the tail can shrink by 10% and is soft, so it lags behind
+    for (uint32_t i = 0; i + 1 < LIZARD_BODY_COUNT; ++i)
+    {
+        float length = lizard_body_x[i] - lizard_body_x[i + 1];
+        bool tail = i >= PELVIS;
+        pbd_rig_add_distance(rig, body[i], body[i + 1], tail ? length * 0.9f : length, length, tail ? 0.7f : 1.f);
+    }
+    for (uint32_t i = 1; i + 1 < LIZARD_BODY_COUNT; ++i)
+        pbd_rig_add_angle(rig, body[i - 1], body[i], body[i + 1], 0.f, (i > PELVIS) ? 0.8f : 0.4f, 1.f, false);
+
+    pbd_rig_add_pose(rig, body[HEAD], 0.5f);        // steered by the game through its target
+    pbd_rig_add_pose(rig, body[TAIL_TIP], 0.05f);   // weak pull, animated by "sway"
+
+    // diagonal pairs step together: front-left + rear-right, then front-right + rear-left
+    lizard_add_leg(rig, body, SHOULDER, pbd_id("foot_fl"), 1.f, 10.f, 0);
+    lizard_add_leg(rig, body, SHOULDER, 0, -1.f, 10.f, 1);
+    lizard_add_leg(rig, body, PELVIS, 0, 1.f, -10.f, 1);
+    lizard_add_leg(rig, body, PELVIS, 0, -1.f, -10.f, 0);
+
+    pbd_rig_add_attachment(rig, pbd_id("eye_l"), body[NECK], body[HEAD], 0.8f, 4.f);
+    pbd_rig_add_attachment(rig, pbd_id("eye_r"), body[NECK], body[HEAD], 0.8f, -4.f);
+    pbd_rig_add_attachment(rig, pbd_id("mount_front"), body[SPINE], body[SHOULDER], 0.5f, 0.f);
+    pbd_rig_add_attachment(rig, pbd_id("mount_back"), body[PELVIS], body[SPINE], 0.5f, 0.f);
+
+    // keys are root-local: the lunge goes forward wherever the lizard faces
+    pbd_rig_add_clip(rig, pbd_id("lunge"), 0.4f, false);
+    pbd_rig_add_channel(rig, body[HEAD], (pbd_key[]){{0.f, {40.f, 0.f}}, {0.15f, {62.f, 0.f}}, {0.4f, {40.f, 0.f}}}, 3);
+
+    pbd_rig_add_clip(rig, pbd_id("sway"), 1.2f, true);
+    pbd_rig_add_channel(rig, body[TAIL_TIP], (pbd_key[]){{0.f, {-130.f, 0.f}}, {0.3f, {-125.f, 25.f}},
+                                                         {0.9f, {-125.f, -25.f}}, {1.2f, {-130.f, 0.f}}}, 4);
+
+    pbd_rig_add_clip(rig, pbd_id("wave"), 0.6f, true);
+    pbd_rig_add_channel(rig, pbd_rig_find(rig, pbd_id("foot_fl")), (pbd_key[]){{0.f, {0.f, 30.f}}, {0.3f, {15.f, 38.f}}, {0.6f, {0.f, 30.f}}}, 3);
+    return rig;
+}
+
+TEST lizard_rig_builds_and_ids_resolve(void)
+{
+    pbd_rig* rig = build_lizard();
+    ASSERTm("rig is valid", pbd_rig_error(rig).code == PBD_OK);
+
+    ASSERT(pbd_rig_find(rig, pbd_id("head")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("tail_tip")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("foot_fl")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("eye_l")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("eye_r")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("mount_front")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("mount_back")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("lunge")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("sway")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("wave")) != PBD_INVALID);
+    ASSERT(pbd_rig_find(rig, pbd_id("nope")) == PBD_INVALID);
+    PASS();
+}
+
+TEST lizard_feet_planted_then_step_while_body_moves(void)
+{
+    // body particles are 0..10; each leg adds hip, knee, foot, so the four feet are 13, 16, 19, 22
+    pbd_rig* rig = build_lizard();
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    pbd_footfall events[8];
+    uint32_t head = pbd_rig_find(rig, pbd_id("head"));
+    float dt = 1.f / 60.f;
+
+    // rest frame: nothing drives the lizard, the feet are planted and pinned
+    ASSERTm("rest frame emits no footfalls", pbd_gait_update(rig, inst, dt, events, 8) == 0);
+    pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    ASSERTm("feet are pinned at rest", parts[13].inv_mass == 0.f && parts[16].inv_mass == 0.f && parts[19].inv_mass == 0.f && parts[22].inv_mass == 0.f);
+    ASSERTm("rest pose is stable", vsimilar(parts[head].position, vset(40.f, 0.f), 1e-4f));
+
+    // steer the head toward a fixed world point far ahead (re-issued every frame so the world
+    // point stays put as the root moves); the pull relaxes as the body arrives
+    uint32_t total_events = 0;
+    for (uint32_t frame = 0; frame < 240; ++frame)
+    {
+        pbd_instance_set_target(rig, inst, head, vset(150.f, 0.f));
+        total_events += pbd_gait_update(rig, inst, dt, events, 8);
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    }
+
+    ASSERTm("the body moved forward", parts[SHOULDER].position.x > 10.f);
+    ASSERTm("feet stepped while the body moved", total_events >= 1);
+    ASSERTm("a foot left its planted position", vdist(parts[13].position, vset(0.f, 30.f)) > 1.f || vdist(parts[16].position, vset(0.f, -30.f)) > 1.f ||
+                                                  vdist(parts[19].position, vset(-40.f, 30.f)) > 1.f || vdist(parts[22].position, vset(-40.f, -30.f)) > 1.f);
+
+    // constraints hold after the simulation: spine lengths within [min, max], leg IK radii close
+    for (uint32_t i = 0; i + 1 < LIZARD_BODY_COUNT; ++i)
+    {
+        float len = vdist(parts[i].position, parts[i + 1].position);
+        float max_len = lizard_body_x[i] - lizard_body_x[i + 1];
+        float min_len = (i >= PELVIS) ? max_len * 0.9f : max_len;
+        ASSERTm("spine segment length within limits", len >= min_len - 0.5f && len <= max_len + 0.5f);
+    }
+    for (uint32_t k = 0; k < 4; ++k)
+    {
+        pbd_particle* hip = &parts[11 + 3 * k];
+        pbd_particle* knee = &parts[12 + 3 * k];
+        pbd_particle* foot = &parts[13 + 3 * k];
+        ASSERTm("IK keeps hip-knee radius", fabsf(vdist(hip->position, knee->position) - hypotf(10.f, 12.f)) < 0.5f);
+        ASSERTm("IK keeps knee-foot radius", fabsf(vdist(knee->position, foot->position) - hypotf(10.f, 10.f)) < 0.5f);
+    }
+    for (uint32_t i = 1; i + 1 < LIZARD_BODY_COUNT; ++i)
+        ASSERTm("spine angle within limit", particles_unsigned_angle(&parts[i - 1], &parts[i], &parts[i + 1]) <= ((i > PELVIS) ? 0.8f : 0.4f) + 0.05f);
+    PASS();
+}
+
+TEST lizard_lunge_clip_moves_body_forward(void)
+{
+    // the spine is rigid and straight at rest, so the head's target at (62, 0) root-local cannot
+    // extend the head further along +x; the pull propagates down the chain and the whole body
+    // (root included) lunges forward, the soft tail absorbing the compression
+    pbd_rig* rig = build_lizard();
+    pbd_instance* inst = new_instance(rig);
+    pbd_particle* parts = pbd_instance_particles(rig, inst);
+    pbd_footfall events[8];
+    uint32_t lunge = pbd_rig_find(rig, pbd_id("lunge"));
+    float dt = 1.f / 60.f;
+
+    // hold the lunge at its forward key (t = 0.15: root-local head target (62, 0))
+    pbd_clip_sample(rig, lunge, 0.15f, 1.f, inst);
+    for (uint32_t frame = 0; frame < 30; ++frame)
+    {
+        pbd_gait_update(rig, inst, dt, events, 8);
+        pbd_instance_solve(rig, inst, dt, NULL, NULL);
+    }
+
+    ASSERTm("the body lunged forward", parts[SHOULDER].position.x > 2.f);
+    ASSERTm("the head stays extended ahead of the root", parts[HEAD].position.x - parts[SHOULDER].position.x > 30.f);
+    PASS();
+}
+
 SUITE(pbd_suite)
 {
     RUN_TEST(rig_distance_max_violated);
@@ -1695,4 +1875,7 @@ SUITE(pbd_suite)
     RUN_TEST(gait_groups_alternate_one_at_a_time);
     RUN_TEST(gait_releases_animated_foot_and_replants);
     RUN_TEST(rig_leg_errors);
+    RUN_TEST(lizard_rig_builds_and_ids_resolve);
+    RUN_TEST(lizard_feet_planted_then_step_while_body_moves);
+    RUN_TEST(lizard_lunge_clip_moves_body_forward);
 }
