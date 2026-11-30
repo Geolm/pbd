@@ -142,35 +142,154 @@ TEST angle_unsigned_relaxes_to_max(void)
 }
 
 //-----------------------------------------------------------------------------
-// elbow
+// unfold
 
-TEST elbow_straightens_wrong_winding(void)
+TEST angle_unfold_in_range_is_noop(void)
 {
-    // pivot p1 at origin; arms nearly on the same ray but folded to the side opposite to
-    // rest_winding (+1 wants a counter-clockwise fold): the constraint must straighten the
-    // arms (anti-parallel), not collapse them onto one ray
-    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f), part(vset(1.f, -0.1f), 1.f)};
-    elbow_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .rest_winding = 1.f, .min_angle = 0.5f, .stiffness = 1.f};
+    // theta = 0.5 sits inside [0.3, pi]: the solve must not touch anything
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(0.5f), sinf(0.5f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = 0.3f, .max_angle = PBD_VEC2_PI,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
 
-    solve_elbow_constraint(&c, parts, 3);
+    pbd_vec2 before[3] = {parts[0].position, parts[1].position, parts[2].position};
 
-    pbd_vec2 a = pbd_vec2_sub(parts[0].position, parts[1].position);
-    pbd_vec2 b = pbd_vec2_sub(parts[2].position, parts[1].position);
-    ASSERTm("arms anti-parallel after straightening", pbd_vec2_dot(a, b) < -0.9f);
+    solve_angle_constraint(&c, parts, 3);
+
+    ASSERTm("positions bit-identical",
+            pbd_vec2_equal(parts[0].position, before[0]) &&
+            pbd_vec2_equal(parts[1].position, before[1]) &&
+            pbd_vec2_equal(parts[2].position, before[2]));
     PASS();
 }
 
-TEST elbow_corrects_min_angle_on_right_side(void)
+TEST angle_unfold_under_min_opens_to_min(void)
 {
-    // folded on the correct side but tighter than min_angle
+    // theta = 0.1 < min: opens to the min bound, arms keep their length
     pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
                              part(vset(cosf(0.1f), sinf(0.1f)), 1.f)};
-    elbow_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .rest_winding = 1.f, .min_angle = 0.5f, .stiffness = 1.f};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = 0.3f, .max_angle = PBD_VEC2_PI,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
 
-    solve_elbow_constraint(&c, parts, 3);
+    solve_angle_constraint(&c, parts, 3);
 
     float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
-    ASSERTm("angle opened to min_angle", fabsf(final_angle - 0.5f) < 1e-4f);
+    ASSERTm("angle opened to min_angle", fabsf(final_angle - 0.3f) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
+    PASS();
+}
+
+TEST angle_unfold_wrong_side_straightens(void)
+{
+    // theta = -0.1: folded to the wrong side of [0.3, pi]. unfold straightens the joint
+    // (arms anti-parallel) instead of pushing it through the fold to min_angle
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(-0.1f), sinf(-0.1f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = 0.3f, .max_angle = PBD_VEC2_PI,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
+
+    solve_angle_constraint(&c, parts, 3);
+
+    float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
+    ASSERTm("joint straightened to +-pi", fabsf(fabsf(final_angle) - PBD_VEC2_PI) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
+    PASS();
+}
+
+TEST angle_without_unfold_wrong_side_folds_to_min(void)
+{
+    // same setup as angle_unfold_wrong_side_straightens but without unfold: the joint is
+    // pushed through the fold to min_angle, the shortest-rotation choice
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(-0.1f), sinf(-0.1f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = 0.3f, .max_angle = PBD_VEC2_PI,
+                          .stiffness = 1.f, .signed_angle = true};
+
+    solve_angle_constraint(&c, parts, 3);
+
+    float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
+    ASSERTm("angle folded through to min_angle", fabsf(final_angle - 0.3f) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
+    PASS();
+}
+
+TEST angle_unfold_hyperextended_straightens(void)
+{
+    // theta = -pi + 0.1: almost straight, just past the fold. unfold straightens it to +-pi
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(-PBD_VEC2_PI + 0.1f), sinf(-PBD_VEC2_PI + 0.1f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = 0.3f, .max_angle = PBD_VEC2_PI,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
+
+    solve_angle_constraint(&c, parts, 3);
+
+    float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
+    ASSERTm("joint straightened to +-pi", fabsf(fabsf(final_angle) - PBD_VEC2_PI) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
+    PASS();
+}
+
+// mirrors of the above on the negative range [-pi, -0.3], angles negated
+
+TEST angle_unfold_mirror_over_max_moves_to_max(void)
+{
+    // theta = -0.1 > max: closes to the max bound, arms keep their length
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(-0.1f), sinf(-0.1f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = -PBD_VEC2_PI, .max_angle = -0.3f,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
+
+    solve_angle_constraint(&c, parts, 3);
+
+    float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
+    ASSERTm("angle closed to max_angle", fabsf(final_angle + 0.3f) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
+    PASS();
+}
+
+TEST angle_unfold_mirror_wrong_side_straightens(void)
+{
+    // theta = +0.1: folded to the wrong side of [-pi, -0.3], unfolded to +-pi
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(0.1f), sinf(0.1f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = -PBD_VEC2_PI, .max_angle = -0.3f,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
+
+    solve_angle_constraint(&c, parts, 3);
+
+    float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
+    ASSERTm("joint straightened to +-pi", fabsf(fabsf(final_angle) - PBD_VEC2_PI) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
+    PASS();
+}
+
+TEST angle_unfold_mirror_hyperextended_straightens(void)
+{
+    // theta = +pi - 0.1: almost straight, just past the fold on the positive side
+    pbd_particle parts[3] = {part(vset(1.f, 0.f), 1.f), part(vset(0.f, 0.f), 1.f),
+                             part(vset(cosf(PBD_VEC2_PI - 0.1f), sinf(PBD_VEC2_PI - 0.1f)), 1.f)};
+    angle_constraint c = {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = -PBD_VEC2_PI, .max_angle = -0.3f,
+                          .stiffness = 1.f, .signed_angle = true, .unfold = true};
+
+    solve_angle_constraint(&c, parts, 3);
+
+    float final_angle = pivot_angle(parts[0].position, parts[1].position, parts[2].position);
+    ASSERTm("joint straightened to +-pi", fabsf(fabsf(final_angle) - PBD_VEC2_PI) < 1e-4f);
+    ASSERTm("arm lengths unchanged",
+            fabsf(vdist(parts[0].position, parts[1].position) - 1.f) < 1e-5f &&
+            fabsf(vdist(parts[2].position, parts[1].position) - 1.f) < 1e-5f);
     PASS();
 }
 
@@ -225,8 +344,14 @@ SUITE(pbd_suite)
     RUN_TEST(angle_signed_clamps_to_range);
     RUN_TEST(angle_signed_range_straddling_pi_seam_takes_short_way);
     RUN_TEST(angle_unsigned_relaxes_to_max);
-    RUN_TEST(elbow_straightens_wrong_winding);
-    RUN_TEST(elbow_corrects_min_angle_on_right_side);
+    RUN_TEST(angle_unfold_in_range_is_noop);
+    RUN_TEST(angle_unfold_under_min_opens_to_min);
+    RUN_TEST(angle_unfold_wrong_side_straightens);
+    RUN_TEST(angle_without_unfold_wrong_side_folds_to_min);
+    RUN_TEST(angle_unfold_hyperextended_straightens);
+    RUN_TEST(angle_unfold_mirror_over_max_moves_to_max);
+    RUN_TEST(angle_unfold_mirror_wrong_side_straightens);
+    RUN_TEST(angle_unfold_mirror_hyperextended_straightens);
     RUN_TEST(ik_reaches_target_and_holds_radii);
     RUN_TEST(ik_unreachable_straightens_toward_target);
     RUN_TEST(ik_coincident_endpoints_do_nothing);

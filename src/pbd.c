@@ -5,6 +5,24 @@
 #define PBD_EPSILON (1e-6f)
 
 //-----------------------------------------------------------------------------------------------------------------------------
+void pbd_integrate(pbd_particle* particles, uint32_t num_particles, pbd_vec2 acceleration, float dt, float damping)
+{
+    float dt_squared = dt * dt;
+    for (uint32_t i = 0; i < num_particles; ++i)
+    {
+        pbd_particle* p = &particles[i];
+        if (p->inv_mass > 0.f)
+        {
+            pbd_vec2 total_acceleration = pbd_vec2_add(acceleration, pbd_vec2_scale(p->force, p->inv_mass));
+            pbd_vec2 velocity_step = pbd_vec2_scale(pbd_vec2_sub(p->position, p->previous_position), 1.f - damping);
+            p->previous_position = p->position;
+            p->position = pbd_vec2_add(p->position, pbd_vec2_add(velocity_step, pbd_vec2_scale(total_acceleration, dt_squared)));
+        }
+        p->force = (pbd_vec2) {0};
+    }
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
 void solve_distance_constraint(const distance_constraint* c, pbd_particle* particles, uint32_t num_particles)
 {
     assert(c->p0 < num_particles && c->p1 < num_particles);
@@ -64,15 +82,20 @@ void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, 
         float target_angle = angle;
         if (angle < c->min_angle || angle > c->max_angle)
         {
-            // out of range: pick the bound reached by the shortest rotation, so a
-            // range straddling the +-pi seam (e.g. [-3, 3]) doesn't swing the long way
-            float ccw_to_min = c->min_angle - angle;
-            if (ccw_to_min < 0.f)
-                ccw_to_min += 2.f * PBD_VEC2_PI;
-            float cw_to_max = angle - c->max_angle;
-            if (cw_to_max < 0.f)
-                cw_to_max += 2.f * PBD_VEC2_PI;
-            target_angle = (ccw_to_min <= cw_to_max) ? c->min_angle : c->max_angle;
+            if (c->unfold)
+                target_angle = (angle >= 0.f) ? c->min_angle : c->max_angle;
+            else
+            {
+                // out of range: pick the bound reached by the shortest rotation, so a
+                // range straddling the +-pi seam (e.g. [-3, 3]) doesn't swing the long way
+                float ccw_to_min = c->min_angle - angle;
+                if (ccw_to_min < 0.f)
+                    ccw_to_min += 2.f * PBD_VEC2_PI;
+                float cw_to_max = angle - c->max_angle;
+                if (cw_to_max < 0.f)
+                    cw_to_max += 2.f * PBD_VEC2_PI;
+                target_angle = (ccw_to_min <= cw_to_max) ? c->min_angle : c->max_angle;
+            }
         }
         float delta_angle = target_angle - angle;
         if (delta_angle > PBD_VEC2_PI)
@@ -160,63 +183,17 @@ void solve_ik_constraint(const ik_constraint* c, pbd_particle* particles, uint32
 }
 
 //-----------------------------------------------------------------------------------------------------------------------------
-void solve_elbow_constraint(const elbow_constraint* c, pbd_particle* particles, uint32_t num_particles)
+void pbd_rig_solve(const pbd_rig* rig, pbd_particle* particles, uint32_t num_particles, uint32_t iterations)
 {
-    assert(c->p0 < num_particles && c->p1 < num_particles && c->p2 < num_particles);
+    assert(num_particles == rig->num_particles);
 
-    pbd_particle* p0 = &particles[c->p0];
-    pbd_particle* p1 = &particles[c->p1];
-    pbd_particle* p2 = &particles[c->p2];
-
-    float weight_sum = p0->inv_mass + p2->inv_mass;
-    if (weight_sum < PBD_EPSILON)
-        return;
-
-    pbd_vec2 a = pbd_vec2_sub(p0->position, p1->position);
-    pbd_vec2 b = pbd_vec2_sub(p2->position, p1->position);
-
-    float la = pbd_vec2_normalize(&a);
-    float lb = pbd_vec2_normalize(&b);
-    if (la < PBD_EPSILON || lb < PBD_EPSILON)
-        return;
-
-    float dot = float_clamp(pbd_vec2_dot(a, b), -1.f, 1.f);
-    float cross = pbd_vec2_cross(a, b);
-
-    float corr = 0.f;
-
-    // hard constraint of elbow
-    if (cross * c->rest_winding < 0.f)
+    for (uint32_t i = 0; i < iterations; ++i)
     {
-        // folded to the wrong side: straighten (arms anti-parallel) instead of
-        // collapsing them onto the same ray (theta = 0)
-        float theta = atan2f(cross, dot);   // (-pi, pi)
-        corr = -c->rest_winding * PBD_VEC2_PI - theta;
+        for (uint32_t d = 0; d < rig->num_distances; ++d)
+            solve_distance_constraint(&rig->distances[d], particles, num_particles);
+        for (uint32_t a = 0; a < rig->num_angles; ++a)
+            solve_angle_constraint(&rig->angles[a], particles, num_particles);
+        for (uint32_t k = 0; k < rig->num_iks; ++k)
+            solve_ik_constraint(&rig->iks[k], particles, num_particles);
     }
-    else
-    {
-        // min angle
-        float cos_min = cosf(c->min_angle);
-        if (dot > cos_min)
-        {
-            float theta = atan2f(cross, dot);   // signed
-            float target = c->rest_winding * c->min_angle;
-            corr = target - theta;
-        }
-        else
-            return; // no correction needed
-    }
-
-    corr *= c->stiffness;
-
-    // rotating a by +a DECREASES the angle from a to b, and rotating b by +b increases it,
-    // so a must be rotated in the opposite direction of b for the split to add up.
-    float a0 = -corr * (p0->inv_mass / weight_sum);
-    float a2 =  corr * (p2->inv_mass / weight_sum);
-
-    pbd_vec2 to_p0 = pbd_vec2_rotate(a, pbd_vec2_direction(a0));
-    pbd_vec2 to_p2 = pbd_vec2_rotate(b, pbd_vec2_direction(a2));
-
-    p0->position = pbd_vec2_add(p1->position, pbd_vec2_scale(to_p0, la));
-    p2->position = pbd_vec2_add(p1->position, pbd_vec2_scale(to_p2, lb));
 }

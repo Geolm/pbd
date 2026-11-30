@@ -18,6 +18,8 @@ enable_testing()
 add_executable(unit_tests
     tests/unit_tests.c
     tests/test_pbd.c
+    tests/integration_tests.c
+    tests/rig_tests.c
 )
 target_link_libraries(unit_tests PRIVATE pbd)
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party)

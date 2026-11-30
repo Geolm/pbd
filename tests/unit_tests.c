@@ -3,10 +3,14 @@
 GREATEST_MAIN_DEFS();
 
 SUITE_EXTERN(pbd_suite);
+SUITE_EXTERN(integration_suite);
+SUITE_EXTERN(rig_suite);
 
 int main(int argc, char** argv)
 {
     GREATEST_MAIN_BEGIN();
     RUN_SUITE(pbd_suite);
+    RUN_SUITE(integration_suite);
+    RUN_SUITE(rig_suite);
     GREATEST_MAIN_END();
 }
