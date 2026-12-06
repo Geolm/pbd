@@ -15,32 +15,6 @@ enum aabb_corners
     aabb_botton_right
 };
 
-static aabb aabb_invalid(void);
-static aabb aabb_from_extent(vec2 min, float width, float height);
-static void aabb_grow(aabb* box, vec2 amount);
-static void aabb_encompass(aabb* box, vec2 point);
-static aabb aabb_merge(aabb box0, aabb box1);
-static void aabb_scale(aabb* box, float scale);
-static vec2 aabb_get_vertex(const aabb* box, enum aabb_corners corner);
-static vec2 aabb_get_size(const aabb* box);
-static vec2 aabb_get_uv(const aabb* box, vec2 pos);
-static vec2 aabb_get_uv_clamped(const aabb* box, vec2 pos);
-static vec2 aabb_bilinear(const aabb* box, vec2 uv);
-static vec2 aabb_get_center(const aabb* box);
-static aabb aabb_from_bezier(vec2 p0, vec2 p1, vec2 p2);
-static aabb aabb_from_capsule(vec2 p0, vec2 p1, float radius);
-static aabb aabb_from_trapezoid(vec2 p0, vec2 p1, float radius0, float radius1);
-static aabb aabb_from_obb(vec2 p0, vec2 p1, float width);
-static aabb aabb_from_circle(vec2 center, float radius);
-static aabb aabb_from_triangle(vec2 v0, vec2 v1, vec2 v2);
-static aabb aabb_from_points(const vec2* points, uint32_t num_points);
-static aabb aabb_from_center(vec2 center, vec2 half_extent);
-static aabb aabb_from_arc(vec2 center, vec2 direction, float radius, float aperture);
-static aabb aabb_from_pie(vec2 center, vec2 direction, float radius, float aperture);
-static bool aabb_test_point(const aabb* box, vec2 point);
-static vec2 aabb_project(const aabb* from, const aabb* to, vec2 point);
-static bool aabb_test_aabb(aabb box0, aabb box1);
-
 //-----------------------------------------------------------------------------
 static inline bool aabb_is_valid(aabb box)
 {
@@ -204,14 +178,15 @@ static inline aabb aabb_from_bezier(vec2 p0, vec2 p1, vec2 p2)
 }
 
 //-----------------------------------------------------------------------------
-static inline aabb aabb_from_obb(vec2 p0, vec2 p1, float width)
+static inline aabb aabb_from_rounded_obb(vec2 p0, vec2 p1, float width, float border)
 {
     aabb box;
 
-    vec2 direction = vec2_sub(p1, p0);
-    vec2 normal = vec2_skew(direction);
-    vec2_normalize(&normal);
-    normal = vec2_scale(normal, width*.5f);
+    vec2 dir = vec2_normalized(vec2_sub(p1, p0));
+    vec2 normal = vec2_scale(vec2_skew(dir), width*.5f + border);
+    vec2 cap = vec2_scale(dir, border);
+    p0 = vec2_sub(p0, cap);
+    p1 = vec2_add(p1, cap);
 
     vec2 vertices[4];
     vertices[0] = vec2_add(p0, normal);
@@ -224,56 +199,17 @@ static inline aabb aabb_from_obb(vec2 p0, vec2 p1, float width)
 
     return box;
 }
+
 //-----------------------------------------------------------------------------
-static inline aabb aabb_from_rounded_obb(vec2 p0, vec2 p1, float width, float border)
+static inline aabb aabb_from_obb(vec2 p0, vec2 p1, float width)
 {
-    aabb box;
-
-    vec2 dir = vec2_sub(p1, p0);
-    vec2_normalize(&dir);
-    vec2 normal = vec2_skew(dir);
-
-    normal = vec2_scale(normal, width*.5f + border);
-    dir = vec2_scale(dir, border);
-    p0 = vec2_sub(p0, dir);
-    p1 = vec2_add(p1, dir);
-
-    vec2 vertices[4];
-    vertices[0] = vec2_add(p0, normal);
-    vertices[1] = vec2_sub(p0, normal);
-    vertices[2] = vec2_sub(p1, normal);
-    vertices[3] = vec2_add(p1, normal);
-
-    box.min = vec2_min4(vertices[0], vertices[1], vertices[2], vertices[3]);
-    box.max = vec2_max4(vertices[0], vertices[1], vertices[2], vertices[3]);
-
-    return box;
+    return aabb_from_rounded_obb(p0, p1, width, 0.f);
 }
 
 //-----------------------------------------------------------------------------
 static inline aabb aabb_from_capsule(vec2 p0, vec2 p1, float radius)
 {
-    aabb box;
-
-    vec2 dir = vec2_sub(p1, p0);
-    vec2_normalize(&dir);
-    vec2 normal = vec2_skew(dir);
-
-    normal = vec2_scale(normal, radius);
-    dir = vec2_scale(dir, radius);
-    p0 = vec2_sub(p0, dir);
-    p1 = vec2_add(p1, dir);
-
-    vec2 vertices[4];
-    vertices[0] = vec2_add(p0, normal);
-    vertices[1] = vec2_sub(p0, normal);
-    vertices[2] = vec2_sub(p1, normal);
-    vertices[3] = vec2_add(p1, normal);
-
-    box.min = vec2_min4(vertices[0], vertices[1], vertices[2], vertices[3]);
-    box.max = vec2_max4(vertices[0], vertices[1], vertices[2], vertices[3]);
-
-    return box;
+    return aabb_from_rounded_obb(p0, p1, 0.f, radius);
 }
 
 //-----------------------------------------------------------------------------

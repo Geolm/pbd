@@ -105,7 +105,7 @@ static inline vec2 vec2_normalized(vec2 v)
     if (norm <= VEC2_EPSILON)
         return vec2_zero();
 
-    return vec2_scale(v, 1.f / vec2_length(v));
+    return vec2_scale(v, 1.f / norm);
 }
 
 static inline float vec2_relative_epsilon(vec2 a, float epsilon)

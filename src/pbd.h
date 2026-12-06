@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 //-----------------------------------------------------------------------------
-#define PBD_VERSION "0.1.0"
+#define PBD_VERSION "0.2.0"
 
 //-----------------------------------------------------------------------------------------------------------------------------
 // Position-based dynamics
@@ -17,9 +17,9 @@
 typedef struct angle_constraint
 {
     uint16_t p0, p1, p2;
-    float min_angle;
-    float max_angle;
-    float stiffness;
+    float min_angle;    // signed variant only: the unsigned variant never enforces it
+    float max_angle;    // bounds the turn; the unsigned variant relaxes toward it, not onto it
+    float stiffness;    // in [0, 1]: fraction of the correction to apply
     bool signed_angle;
     // signed only; when out of range, pick min_angle if the angle is >= 0, otherwise
     // max_angle. Intended for joint limits where one bound is +-pi ([m, pi] or [-pi, -m]):
@@ -30,15 +30,17 @@ typedef struct angle_constraint
 typedef struct distance_constraint
 {
     uint16_t p0, p1;
-    float min_distance, max_distance;
-    float stiffness;
+    float min_distance, max_distance;   // min_distance <= max_distance
+    float stiffness;                    // in [0, 1]: fraction of the correction to apply
 } distance_constraint;
 
+// Hard constraint: the solver places p1 directly and ignores inv_mass, so a pinned p1 still
+// moves. p0 and p2 are expected to be the pinned ends, p1 the free elbow.
 typedef struct ik_constraint
 {
     uint16_t p0, p1, p2;
-    float radius0;  // between h0 and h1
-    float radius1;  // between h1 and h2
+    float radius0;  // rest length |p0 -> p1|
+    float radius1;  // rest length |p1 -> p2|
     float direction; // -1.f or 1.f, the solver gives two solutions, you have to choose
 } ik_constraint;
 
@@ -77,6 +79,10 @@ typedef struct pbd_rig
 // becomes a velocity kick.
 void pbd_integrate(pbd_particle* particles, uint32_t num_particles, vec2 acceleration, float dt, float damping);
 
+// Solve one constraint in place on an instance. Every index must be < num_particles
+// (asserted, so a bad index is undefined behaviour in a Release build). Corrections write
+// position only: previous_position is left alone, so a correction shows up as velocity
+// on the next pbd_integrate step, which is what makes consecutive solves settle.
 void solve_distance_constraint(const distance_constraint* c, pbd_particle* particles, uint32_t num_particles);
 void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, uint32_t num_particles);
 void solve_ik_constraint(const ik_constraint* c, pbd_particle* particles, uint32_t num_particles);

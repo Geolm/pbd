@@ -5,6 +5,7 @@ GREATEST_MAIN_DEFS();
 SUITE_EXTERN(pbd_suite);
 SUITE_EXTERN(integration_suite);
 SUITE_EXTERN(rig_suite);
+SUITE_EXTERN(collision_suite);
 
 int main(int argc, char** argv)
 {
@@ -12,5 +13,6 @@ int main(int argc, char** argv)
     RUN_SUITE(pbd_suite);
     RUN_SUITE(integration_suite);
     RUN_SUITE(rig_suite);
+    RUN_SUITE(collision_suite);
     GREATEST_MAIN_END();
 }

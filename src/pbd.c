@@ -131,13 +131,11 @@ void solve_angle_constraint(const angle_constraint* c, pbd_particle* particles, 
         float angle = acosf(cos_theta);
         float sign  = (vec2_cross(ref, cur) < 0.f) ? -1.f : 1.f;
 
-        // note: c->min_angle is intentionally not enforced in the unsigned variant.
         if (angle <= c->max_angle)
             return;
 
-        // the new turn angle is |target_angle|, independent of the current one, so the target
-        // must be the relaxed angle (lerp toward max_angle), not max_angle * stiffness,
-        // otherwise stiffness < 1 would snap past the max and the joint would stay over-bent.
+        // the target must be the relaxed angle (lerp toward max_angle), not max_angle *
+        // stiffness: with stiffness < 1 that snaps past the max and leaves the joint over-bent
         float target_angle = sign * float_lerp(angle, c->max_angle, c->stiffness);
 
         vec2 to_p2 = vec2_rotate(ref, vec2_direction(target_angle * (p2->inv_mass / weight_sum)));
@@ -165,9 +163,8 @@ void solve_ik_constraint(const ik_constraint* c, pbd_particle* particles, uint32
     float w = h + sq_r0 - float_square(c->radius1);
     float s = 4.f * sq_r0 * h - w*w;
 
-    // hard constraint: p1 is placed directly, inv_mass is ignored (the limb relies on this,
-    // p0/p2 being the only pinned particles and p1 the only free one).
-    // h must be > 0: with p0 == p2 and equal radii s is exactly 0, and .5f / h would be NaN.
+    // h (|p0 -> p2|^2) must be > 0: with p0 == p2 and equal radii s is exactly 0, and
+    // .5f / h would be NaN
     if (h > PBD_EPSILON && s >= 0.f)
     {
         p1->position = vec2_add(vec2_scale(p, w), vec2_scale(vec2_skew(p), float_sign(c->direction) * sqrtf(s)));
