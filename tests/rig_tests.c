@@ -9,7 +9,7 @@
 // non-chaotic regime where float noise does not amplify
 #define RIG_DAMPING (0.2f)
 
-static pbd_particle rpart(pbd_vec2 pos, float inv_mass)
+static pbd_particle rpart(vec2 pos, float inv_mass)
 {
     pbd_particle p = {.position = pos, .previous_position = pos, .inv_mass = inv_mass};
     return p;
@@ -23,7 +23,7 @@ static void make_chain_rig(pbd_rig* rig, distance_constraint* distances, angle_c
 {
     distances[0] = (distance_constraint) {.p0 = 0, .p1 = 1, .min_distance = 1.f, .max_distance = 1.f, .stiffness = 1.f};
     distances[1] = (distance_constraint) {.p0 = 1, .p1 = 2, .min_distance = 1.f, .max_distance = 1.f, .stiffness = 1.f};
-    angles[0] = (angle_constraint) {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = PBD_VEC2_PI, .max_angle = PBD_VEC2_PI,
+    angles[0] = (angle_constraint) {.p0 = 0, .p1 = 1, .p2 = 2, .min_angle = VEC2_PI, .max_angle = VEC2_PI,
                                    .stiffness = 1.f, .signed_angle = true};
     *rig = (pbd_rig) {.distances = distances, .num_distances = 2,
                       .angles = angles, .num_angles = 1,
@@ -32,11 +32,11 @@ static void make_chain_rig(pbd_rig* rig, distance_constraint* distances, angle_c
 
 // step both instances under gravity and report the worst placement error (instance 2 vs
 // instance 1 + offset) and the worst distance violation seen over all steps
-static void run_two_rig_instances(pbd_particle* inst1, pbd_particle* inst2, pbd_vec2 offset,
+static void run_two_rig_instances(pbd_particle* inst1, pbd_particle* inst2, vec2 offset,
                                   const pbd_rig* rig,
                                   float* max_placement_error, float* max_distance_error)
 {
-    pbd_vec2 gravity = {0.f, -10.f};
+    vec2 gravity = {0.f, -10.f};
 
     for (uint32_t step = 0; step < RIG_STEPS; ++step)
     {
@@ -47,14 +47,14 @@ static void run_two_rig_instances(pbd_particle* inst1, pbd_particle* inst2, pbd_
 
         for (uint32_t i = 0; i < 3; ++i)
         {
-            pbd_vec2 expected = pbd_vec2_add(inst1[i].position, offset);
-            float placement_error = pbd_vec2_distance(inst2[i].position, expected);
+            vec2 expected = vec2_add(inst1[i].position, offset);
+            float placement_error = vec2_distance(inst2[i].position, expected);
             if (placement_error > *max_placement_error)
                 *max_placement_error = placement_error;
         }
 
-        float error01 = fabsf(pbd_vec2_distance(inst1[0].position, inst1[1].position) - 1.f);
-        float error12 = fabsf(pbd_vec2_distance(inst1[1].position, inst1[2].position) - 1.f);
+        float error01 = fabsf(vec2_distance(inst1[0].position, inst1[1].position) - 1.f);
+        float error12 = fabsf(vec2_distance(inst1[1].position, inst1[2].position) - 1.f);
         float distance_error = (error01 > error12) ? error01 : error12;
         if (distance_error > *max_distance_error)
             *max_distance_error = distance_error;
@@ -62,20 +62,20 @@ static void run_two_rig_instances(pbd_particle* inst1, pbd_particle* inst2, pbd_
 }
 
 static void setup_two_instances(pbd_rig* rig, distance_constraint* distances, angle_constraint* angles,
-                                pbd_particle* inst1, pbd_particle* inst2, pbd_vec2 offset)
+                                pbd_particle* inst1, pbd_particle* inst2, vec2 offset)
 {
     make_chain_rig(rig, distances, angles);
 
     // the rigid rod starts tilted 0.5 rad from straight down and swings as a simple
     // pendulum of length 2
-    inst1[0] = rpart((pbd_vec2) {0.f, 0.f}, 0.f);
-    inst1[1] = rpart((pbd_vec2) {sinf(0.5f), -cosf(0.5f)}, 1.f);
-    inst1[2] = rpart((pbd_vec2) {2.f * sinf(0.5f), -2.f * cosf(0.5f)}, 1.f);
+    inst1[0] = rpart((vec2) {0.f, 0.f}, 0.f);
+    inst1[1] = rpart((vec2) {sinf(0.5f), -cosf(0.5f)}, 1.f);
+    inst1[2] = rpart((vec2) {2.f * sinf(0.5f), -2.f * cosf(0.5f)}, 1.f);
 
     for (uint32_t i = 0; i < 3; ++i)
     {
         inst2[i] = inst1[i];
-        inst2[i].position = pbd_vec2_add(inst1[i].position, offset);
+        inst2[i].position = vec2_add(inst1[i].position, offset);
         // previous_position must follow the translation, or the offset itself becomes a
         // velocity kick on the first step
         inst2[i].previous_position = inst2[i].position;
@@ -91,7 +91,7 @@ TEST rig_instances_are_independent_of_placement(void)
     angle_constraint angles[1];
     pbd_rig rig;
     pbd_particle inst1[3], inst2[3];
-    pbd_vec2 offset = {2.f, 3.f};
+    vec2 offset = {2.f, 3.f};
 
     setup_two_instances(&rig, distances, angles, inst1, inst2, offset);
 
@@ -109,7 +109,7 @@ TEST rig_distances_hold_at_rest_length(void)
     angle_constraint angles[1];
     pbd_rig rig;
     pbd_particle inst1[3], inst2[3];
-    pbd_vec2 offset = {2.f, 3.f};
+    vec2 offset = {2.f, 3.f};
 
     setup_two_instances(&rig, distances, angles, inst1, inst2, offset);
 

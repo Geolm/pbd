@@ -15,8 +15,9 @@ Don't modify this file.
 - Prefer the simplest correct implementation: minimize LoC, branches, helpers, and duplication without hurting readability, correctness, or maintainability.
 - Keep concise code clear: no cryptic names, excessive compression, clever tricks, or obfuscation.
 - Before adding code, reuse existing logic, remove redundancy, or simplify the design. Prefer deleting code over adding abstractions.
+- Use `cloc` tool to count LoC
 
-## Feature efficiency = (Expected benefit % / Added LoC) × 1,000
+## Feature efficiency
 * Reject low-ROI changes, even when technically beneficial.
 * Prefer skipping a feature over significantly increasing code size for negligible gains.
 * Every additional line of code must justify its maintenance and readability cost.
@@ -73,7 +74,7 @@ Don't modify this file.
 - No harness tests (tests that only exercise test scaffolding rather than product code).
 
 ## Versioning rules
-When preparing a commit (CL), update the project version according to the following rules:
+When preparing a commit (CL), update the project version according (**only** if the repo is public) to the following rules:
 
 - Major version: Increment when the change introduces a breaking change.
 - Minor version: Increment when the change introduces a new feature without breaking backward compatibility.
@@ -105,5 +106,6 @@ Always apply the highest applicable version increment. Never increment more than
 | 2d rendering | onedraw | https://github.com/Geolm/onedraw
 | HTTP client | naett | https://github.com/erkkah/naett
 | Window management | sokol_app | https://github.com/floooh/sokol
-| Arena allocator | arena | https://github.com/tsoding/arena
+| Memory management | vmem | https://github.com/Geolm/vmem
+| Immediate UI | leanUI | https://github.com/Geolm/leanUI
 
