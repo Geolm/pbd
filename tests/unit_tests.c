@@ -1,5 +1,8 @@
 #include "greatest.h"
 
+#define PBD_IMPLEMENTATION
+#include "pbd.h"
+
 GREATEST_MAIN_DEFS();
 
 SUITE_EXTERN(pbd_suite);
