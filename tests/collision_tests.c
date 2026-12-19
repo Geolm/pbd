@@ -214,28 +214,6 @@ TEST point_capsule_behaves_like_disc(void)
     PASS();
 }
 
-//-----------------------------------------------------------------------------
-// pbd_aabb builders around swept shapes (the bounds the collision queries work in)
-
-TEST pbd_aabb_from_capsule_wraps_both_endpoint_discs(void)
-{
-    // vertical axis (3,3) -> (3,-4), radius 2: the ends are extended by the radius, so
-    // the box runs from y = -4 - 2 to y = 3 + 2
-    pbd_aabb b = pbd_aabb_from_capsule(vset(3.f, 3.f), vset(3.f, -4.f), 2.f);
-    ASSERTm("min = p0 + radius past the far end", vsimilar(b.min, vset(1.f, -6.f), 1e-6f));
-    ASSERTm("max covers both discs", vsimilar(b.max, vset(5.f, 5.f), 1e-6f));
-    PASS();
-}
-
-TEST pbd_aabb_from_obb_stops_at_the_ends(void)
-{
-    // no border: half the width above and below, the ends are not extended
-    pbd_aabb b = pbd_aabb_from_obb(vset(0.f, 0.f), vset(10.f, 0.f), 4.f);
-    ASSERTm("min", vsimilar(b.min, vset(0.f, -2.f), 1e-6f));
-    ASSERTm("max", vsimilar(b.max, vset(10.f, 2.f), 1e-6f));
-    PASS();
-}
-
 SUITE(collision_suite)
 {
     RUN_TEST(disc_separated_reports_zero_depth);
@@ -255,6 +233,4 @@ SUITE(collision_suite)
     RUN_TEST(uneven_capsules_use_local_radii_at_closest_pair);
     RUN_TEST(capsule_closest_pair_at_endpoint_and_interior);
     RUN_TEST(point_capsule_behaves_like_disc);
-    RUN_TEST(pbd_aabb_from_capsule_wraps_both_endpoint_discs);
-    RUN_TEST(pbd_aabb_from_obb_stops_at_the_ends);
 }

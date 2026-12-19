@@ -90,7 +90,7 @@ typedef struct {pbd_vec2 p0, p1; float radius0, radius1;} pbd_capsule;
 // Push-out of the first shape out of the second. Translate the first shape by
 // normal * depth and the two shapes are separated. When depth == 0 the shapes are
 // separated (touching counts as 0) and normal/point are zero.
-// Preconditions: box non-degenerate (pbd_aabb_is_valid), radii >= 0.
+// Preconditions: box non-degenerate (min < max componentwise), radii >= 0.
 typedef struct
 {
     float depth;    // > 0 = penetrating
@@ -101,12 +101,6 @@ typedef struct
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-//-----------------------------------------------------------------------------
-bool pbd_aabb_is_valid(pbd_aabb box);
-bool pbd_aabb_test_point(const pbd_aabb* box, pbd_vec2 point);
-pbd_aabb pbd_aabb_from_obb(pbd_vec2 p0, pbd_vec2 p1, float width);
-pbd_aabb pbd_aabb_from_capsule(pbd_vec2 p0, pbd_vec2 p1, float radius);
 
 //-----------------------------------------------------------------------------
 // Advance every particle one fixed step of position Verlet:
@@ -200,8 +194,6 @@ static inline float pbd_vec2_length(pbd_vec2 v) {return sqrtf(pbd_vec2_sq_length
 static inline pbd_vec2 pbd_vec2_direction(float angle) {return (pbd_vec2) {cosf(angle), sinf(angle)};}
 static inline pbd_vec2 pbd_vec2_min(pbd_vec2 v, pbd_vec2 op) {return (pbd_vec2) {.x = (v.x < op.x) ? v.x : op.x, .y = (v.y < op.y) ? v.y : op.y};}
 static inline pbd_vec2 pbd_vec2_max(pbd_vec2 v, pbd_vec2 op) {return (pbd_vec2) {.x = (v.x > op.x) ? v.x : op.x, .y = (v.y > op.y) ? v.y : op.y};}
-static inline pbd_vec2 pbd_vec2_min4(pbd_vec2 a, pbd_vec2 b, pbd_vec2 c, pbd_vec2 d) {return pbd_vec2_min(pbd_vec2_min(a, b), pbd_vec2_min(c, d));}
-static inline pbd_vec2 pbd_vec2_max4(pbd_vec2 a, pbd_vec2 b, pbd_vec2 c, pbd_vec2 d) {return pbd_vec2_max(pbd_vec2_max(a, b), pbd_vec2_max(c, d));}
 static inline pbd_vec2 pbd_vec2_clamp(pbd_vec2 v, pbd_vec2 lower_bound, pbd_vec2 higher_bound)
 {
     return pbd_vec2_min(pbd_vec2_max(v, lower_bound), higher_bound);
@@ -235,33 +227,15 @@ static inline pbd_vec2 pbd_vec2_lerp(pbd_vec2 a, pbd_vec2 b, float t)
 }
 
 //-----------------------------------------------------------------------------
-bool pbd_aabb_is_valid(pbd_aabb box)
+static inline bool pbd_aabb_is_valid(pbd_aabb box)
 {
     return pbd_vec2_all_greater(box.max, box.min);
 }
 
 //-----------------------------------------------------------------------------
-bool pbd_aabb_test_point(const pbd_aabb* box, pbd_vec2 point)
+static inline bool pbd_aabb_test_point(const pbd_aabb* box, pbd_vec2 point)
 {
     return !(point.x < box->min.x || point.y < box->min.y || point.x > box->max.x || point.y > box->max.y);
-}
-
-//-----------------------------------------------------------------------------
-pbd_aabb pbd_aabb_from_obb(pbd_vec2 p0, pbd_vec2 p1, float width)
-{
-    pbd_vec2 dir = pbd_vec2_normalized(pbd_vec2_sub(p1, p0));
-    pbd_vec2 offset = pbd_vec2_scale(pbd_vec2_skew(dir), width * .5f);
-    pbd_vec2 v0 = pbd_vec2_add(p0, offset), v1 = pbd_vec2_sub(p0, offset);
-    pbd_vec2 v2 = pbd_vec2_add(p1, offset), v3 = pbd_vec2_sub(p1, offset);
-    return (pbd_aabb) {.min = pbd_vec2_min4(v0, v1, v2, v3), .max = pbd_vec2_max4(v0, v1, v2, v3)};
-}
-
-//-----------------------------------------------------------------------------
-pbd_aabb pbd_aabb_from_capsule(pbd_vec2 p0, pbd_vec2 p1, float radius)
-{
-    pbd_vec2 dir = pbd_vec2_normalized(pbd_vec2_sub(p1, p0));
-    pbd_vec2 cap = pbd_vec2_scale(dir, radius);
-    return pbd_aabb_from_obb(pbd_vec2_sub(p0, cap), pbd_vec2_add(p1, cap), radius * 2.f);
 }
 
 //-----------------------------------------------------------------------------
