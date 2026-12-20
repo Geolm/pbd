@@ -18,6 +18,7 @@ add_executable(unit_tests
     tests/integration_tests.c
     tests/rig_tests.c
     tests/collision_tests.c
+    tests/clip_tests.c
 )
 target_include_directories(unit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 

@@ -79,6 +79,27 @@ typedef struct pbd_rig
     uint32_t num_particles;               // layout every instance must match
 } pbd_rig;
 
+// One keyframe of an animation clip: particle is at offset from the clip's
+// root particle at time.
+typedef struct
+{
+    uint32_t particle;
+    float time;       // keys must be sorted by particle, then by time
+    pbd_vec2 offset;  // added to the root particle's position
+} pbd_key;
+
+// An animation clip: keyframes for particles of a rig instance, expressed
+// relative to the instance's root particle, so the same clip drives every
+// instance of a rig regardless of placement. The caller owns the keys array;
+// nothing is copied. The root is the reference frame: position it yourself
+// (kinematically or by physics) and do not key it.
+typedef struct
+{
+    uint32_t root;            // reference particle, must not be keyed
+    const pbd_key* keys;      // sorted by particle, then by time
+    uint32_t num_keys;
+} pbd_clip;
+
 //-----------------------------------------------------------------------------
 typedef struct {pbd_vec2 center; float radius;} pbd_disc;
 
@@ -132,6 +153,16 @@ void pbd_solve_ik_constraint(const pbd_ik_constraint* c, pbd_particle* particles
 // the constraints are solved in array order, so sort them root to tip: Gauss-Seidel
 // converges faster on hierarchies that way.
 void pbd_rig_solve(const pbd_rig* rig, pbd_particle* particles, uint32_t num_particles, uint32_t iterations);
+
+// Drive the clip's keyed particles at time t, relative to the root particle's
+// current position: position = root + offset(t), previous_position = root +
+// offset(t - dt), so keyed particles carry the clip's velocity relative to the
+// root (the root's own motion is not included; add it yourself on release).
+// dt <= 0 places them at rest. Times outside a particle's keys hold its end
+// key; loop by wrapping t yourself. Keyed particles are moved regardless of
+// inv_mass; particles without keys are untouched. Index and sort order are
+// preconditions (out-of-range indices and a keyed root are asserted).
+void pbd_clip_apply(const pbd_clip* clip, pbd_particle* particles, uint32_t num_particles, float t, float dt);
 
 //-----------------------------------------------------------------------------
 // Push-out of the first shape out of the second. Translate the first shape by
@@ -426,6 +457,55 @@ void pbd_rig_solve(const pbd_rig* rig, pbd_particle* particles, uint32_t num_par
             pbd_solve_angle_constraint(&rig->angles[a], particles, num_particles);
         for (uint32_t k = 0; k < rig->num_iks; ++k)
             pbd_solve_ik_constraint(&rig->iks[k], particles, num_particles);
+    }
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+// keys[start, end) hold one particle's keys, sorted by time
+static pbd_vec2 pbd_clip_sample(const pbd_key* keys, uint32_t start, uint32_t end, float t)
+{
+    if (t < keys[start].time)
+        return keys[start].offset;
+    if (t >= keys[end - 1].time)
+        return keys[end - 1].offset;
+
+    uint32_t lo = start, hi = end - 1;
+    while (hi - lo > 1)
+    {
+        uint32_t mid = (lo + hi) / 2;
+        if (keys[mid].time <= t)
+            lo = mid;
+        else
+            hi = mid;
+    }
+
+    float span = keys[hi].time - keys[lo].time;
+    // duplicate times: the later key wins
+    float alpha = (span > 0.f) ? (t - keys[lo].time) / span : 1.f;
+    return pbd_vec2_lerp(keys[lo].offset, keys[hi].offset, alpha);
+}
+
+//-----------------------------------------------------------------------------------------------------------------------------
+void pbd_clip_apply(const pbd_clip* clip, pbd_particle* particles, uint32_t num_particles, float t, float dt)
+{
+    assert(clip->root < num_particles);
+
+    pbd_vec2 root_position = particles[clip->root].position;
+
+    uint32_t i = 0;
+    while (i < clip->num_keys)
+    {
+        uint32_t start = i;
+        uint32_t particle = clip->keys[i].particle;
+        assert(particle < num_particles && particle != clip->root);
+        while (i < clip->num_keys && clip->keys[i].particle == particle)
+            ++i;
+
+        pbd_particle* p = &particles[particle];
+        p->position = pbd_vec2_add(root_position, pbd_clip_sample(clip->keys, start, i, t));
+        p->previous_position = (dt > 0.f)
+            ? pbd_vec2_add(root_position, pbd_clip_sample(clip->keys, start, i, t - dt))
+            : p->position;
     }
 }
 
