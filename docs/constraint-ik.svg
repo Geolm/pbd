@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="370" viewBox="0 -20 760 370">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1f2328; }
+    .title { font-size: 14px; font-weight: 600; }
+    .label { font-size: 12px; fill: #57606a; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  </style>
+
+  <rect x="1" y="-19" width="758" height="368" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+
+  <!-- construction circles -->
+  <circle cx="190" cy="175" r="150" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="5 5"/>
+  <circle cx="420" cy="150" r="150" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="5 5"/>
+
+  <!-- alternative solution -->
+  <line x1="190" y1="175" x2="315" y2="257" stroke="#8c959f" stroke-width="2" stroke-dasharray="5 4"/>
+  <line x1="315" y1="257" x2="420" y2="150" stroke="#8c959f" stroke-width="2" stroke-dasharray="5 4"/>
+  <circle cx="315" cy="257" r="7" fill="#f6f8fa" stroke="#8c959f" stroke-width="2"/>
+
+  <!-- chosen solution -->
+  <line x1="190" y1="175" x2="295" y2="68" stroke="#0969da" stroke-width="2.5"/>
+  <line x1="295" y1="68" x2="420" y2="150" stroke="#0969da" stroke-width="2.5"/>
+
+  <circle cx="190" cy="175" r="8" fill="#0969da"/>
+  <circle cx="420" cy="150" r="8" fill="#0969da"/>
+  <circle cx="295" cy="68" r="8" fill="#8250df"/>
+
+  <text x="190" y="203" text-anchor="middle" class="title">p0</text>
+  <text x="190" y="219" text-anchor="middle" class="label">pinned end</text>
+  <text x="420" y="178" text-anchor="middle" class="title">p2</text>
+  <text x="420" y="194" text-anchor="middle" class="label">target, pinned end</text>
+  <text x="295" y="44" text-anchor="middle" class="title" fill="#8250df">p1 (chosen)</text>
+  <text x="380" y="290" text-anchor="middle" class="label">p1 (other solution)</text>
+
+  <!-- radius labels -->
+  <text x="212" y="112" text-anchor="middle" class="mono">radius0</text>
+  <text x="385" y="98" text-anchor="middle" class="mono">radius1</text>
+
+  <!-- direction note -->
+  <text x="628" y="96" text-anchor="middle" class="title">direction = -1 or +1</text>
+  <text x="628" y="116" text-anchor="middle" class="label">picks one of the two</text>
+  <text x="628" y="132" text-anchor="middle" class="label">circle intersections</text>
+
+  <text x="628" y="176" text-anchor="middle" class="title">hard constraint</text>
+  <text x="628" y="196" text-anchor="middle" class="label">p1 is placed directly,</text>
+  <text x="628" y="212" text-anchor="middle" class="label">ignores inv_mass</text>
+
+  <text x="380" y="336" text-anchor="middle" class="label">out of reach: circles do not intersect, so p1 is placed along p0 → p2 at radius0 (limb straightened)</text>
+</svg>

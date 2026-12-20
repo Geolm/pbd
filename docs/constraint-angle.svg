@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="310" viewBox="0 0 760 310">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#57606a"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1f2328; }
+    .title { font-size: 14px; font-weight: 600; }
+    .label { font-size: 12px; fill: #57606a; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  </style>
+
+  <rect x="1" y="1" width="758" height="308" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+
+  <!-- allowed range wedge (between two directions from p1) -->
+  <path d="M 320 190 L 420 90 A 141.4 141.4 0 0 0 190 80 Z" fill="#dafbe1" opacity="0.55"/>
+
+  <!-- rays -->
+  <line x1="320" y1="190" x2="190" y2="80" stroke="#0969da" stroke-width="2"/>
+  <line x1="320" y1="190" x2="500" y2="90" stroke="#0969da" stroke-width="2"/>
+
+  <!-- angle arc -->
+  <path d="M 266.4 145 A 70 70 0 0 1 381.2 156.1" fill="none" stroke="#8250df" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="322" y="118" text-anchor="middle" class="title" fill="#8250df">θ</text>
+
+  <!-- particles -->
+  <circle cx="320" cy="190" r="8" fill="#0969da"/>
+  <circle cx="190" cy="80" r="8" fill="#0969da"/>
+  <circle cx="500" cy="90" r="8" fill="#0969da"/>
+  <text x="320" y="216" text-anchor="middle" class="title">p1</text>
+  <text x="190" y="62" text-anchor="middle" class="title">p0</text>
+  <text x="500" y="72" text-anchor="middle" class="title">p2</text>
+  <text x="320" y="232" text-anchor="middle" class="label">joint reference</text>
+  <text x="190" y="42" text-anchor="middle" class="label">v0 = p0 - p1</text>
+  <text x="500" y="52" text-anchor="middle" class="label">v2 = p2 - p1</text>
+
+  <!-- right-side notes -->
+  <text x="566" y="120" text-anchor="middle" class="label">green sector = allowed range</text>
+  <text x="566" y="144" text-anchor="middle" class="title">signed_angle = true</text>
+  <text x="566" y="160" text-anchor="middle" class="label">θ = atan2(v0 × v2, v0 · v2)</text>
+  <text x="566" y="178" text-anchor="middle" class="label">clamped to [min_angle, max_angle]</text>
+  <text x="566" y="204" text-anchor="middle" class="title">signed_angle = false</text>
+  <text x="566" y="224" text-anchor="middle" class="label">dot-product angle; only θ &gt; max_angle</text>
+  <text x="566" y="242" text-anchor="middle" class="label">relaxes toward max_angle (no min bound)</text>
+
+  <text x="380" y="286" text-anchor="middle" class="label">correction rotates p0 and p2 around p1, split by inv_mass and scaled by stiffness; p1 is not moved</text>
+  <text x="380" y="302" text-anchor="middle" class="label">unfold: out-of-range signed angles snap to the bound on their side of zero (joint limits near ±π)</text>
+</svg>
